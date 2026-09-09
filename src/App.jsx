@@ -1,42 +1,52 @@
-import { useState, useEffect } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "./services/supabase";
-
 import "./App.css";
 
-const weeklySchedule = {
-  Monday: [
-    { time: "09:00", subject: "Mathematics", type: "Major" },
-    { time: "10:00", subject: "Statistics", type: "Minor" },
-    { time: "11:00", subject: "VAC", type: "VAC" },
-    { time: "12:00", subject: "SEC", type: "SEC" },
-  ],
-  Tuesday: [
-    { time: "09:00", subject: "Mathematics", type: "Major" },
-    { time: "10:00", subject: "Statistics", type: "Minor" },
-  ],
-  Wednesday: [
-    { time: "09:00", subject: "Mathematics", type: "Major" },
-    { time: "11:00", subject: "VAC", type: "VAC" },
-  ],
-  Thursday: [
-    { time: "10:00", subject: "Statistics", type: "Minor" },
-    { time: "12:00", subject: "SEC", type: "SEC" },
-  ],
-  Friday: [
-    { time: "09:00", subject: "Mathematics", type: "Major" },
-    { time: "11:00", subject: "Statistics", type: "Minor" },
-  ],
-  Saturday: [
-    { time: "10:00", subject: "Mathematics", type: "Major" },
-  ],
-};
+const ALL_DAYS = [
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+  "Sunday",
+];
 
-const days = Object.keys(weeklySchedule);
+const STATUS_OPTIONS = ["Done", "Cancelled", "Skip"];
+const SUBJECT_OPTIONS = [
+  "Mathematics",
+  "Statistics",
+  "English",
+  "Environmental Studies",
+  "Disaster Risk Management",
+  "Disasters",
+  "Anthropology",
+  "Computer Science",
+  "Physics",
+  "Chemistry",
+  "Biology",
+  "Economics",
+  "Political Science",
+  "History",
+  "Geography",
+  "Psychology",
+  "Sociology",
+  "Hindi",
+  "Communication Skills",
+  "Practical",
+];
+const INDIA_TZ = "Asia/Kolkata";
 
 function getToday() {
   return new Intl.DateTimeFormat("en-US", {
     weekday: "long",
-    timeZone: "Asia/Kolkata",
+    timeZone: INDIA_TZ,
+  }).format(new Date());
+}
+
+function getTodayDate() {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: INDIA_TZ,
   }).format(new Date());
 }
 
@@ -45,73 +55,164 @@ function getFormattedDate() {
     day: "numeric",
     month: "long",
     year: "numeric",
-    timeZone: "Asia/Kolkata",
+    timeZone: INDIA_TZ,
   }).format(new Date());
+}
+
+function formatTime(time) {
+  return time ? time.slice(0, 5) : "";
+}
+
+function formatRoom(room) {
+  return room?.trim() ? `Room ${room.trim()}` : "Room not set";
+}
+
+function getStatusClass(status) {
+  return status.toLowerCase().replace(/\s+/g, "-");
 }
 
 function App() {
   const [session, setSession] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [page, setPage] = useState("today");
-
-  const userId = session?.user?.id;
-
+  const [menuOpen, setMenuOpen] = useState(false);
   const [schedule, setSchedule] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [scheduleError, setScheduleError] = useState("");
 
+  const userId = session?.user?.id;
   const today = getToday();
-
-  useEffect(() => {
-  async function getSession() {
-  const {
-    data: { session },
-  } = await supabase.auth.getSession();
-
-  setSession(session);
-  setAuthLoading(false);
-}
-
-  getSession();
-
-  const {
-    data: { subscription },
-  } = supabase.auth.onAuthStateChange(
-    (_event, session) => {
-      setSession(session);
-    }
+  const [notificationPermission, setNotificationPermission] = useState(
+    typeof Notification === "undefined" ? "unsupported" : Notification.permission
   );
 
-  return () => subscription.unsubscribe();
-}, []);
-
-useEffect(() => {
-  async function loadSchedule() {
-    if (!userId) {
-      setSchedule([]);
-      setLoading(false);
+  async function enableNotifications() {
+    if (typeof Notification === "undefined") {
+      alert("This browser does not support notifications.");
       return;
     }
 
-    const { data, error } = await supabase
-      .from("weekly_schedule")
-      .select("*")
-      .eq("user_id", userId)
-      .order("start_time");
+    const permission = await Notification.requestPermission();
+    setNotificationPermission(permission);
 
-    if (error) {
-      console.error("Supabase error:", error);
-    } else {
-      setSchedule(data || []);
+    if (permission !== "granted") {
+      alert("Notifications are blocked. Please allow notifications for this site in your browser settings.");
     }
-
-    setLoading(false);
   }
 
-  loadSchedule();
-}, [userId]);
+  useEffect(() => {
+    if (!userId || typeof Notification === "undefined") return;
+
+    function checkClassReminders() {
+      if (Notification.permission !== "granted") return;
+
+      const todayDate = getTodayDate();
+      const now = Date.now();
+
+      schedule.forEach((item) => {
+        if (!item.start_time) return;
+
+        const classStart = new Date(
+          `${todayDate}T${formatTime(item.start_time)}:00+05:30`
+        ).getTime();
+        const reminderTime = classStart - 5 * 60 * 1000;
+        const reminderKey = `college_schedule_reminder_${todayDate}_${item.id}`;
+
+        if (now >= reminderTime && now < classStart && !localStorage.getItem(reminderKey)) {
+          const roomText = item.room?.trim() ? ` in Room ${item.room.trim()}` : "";
+          const timeText = formatTime(item.start_time);
+
+          new Notification("Class Reminder", {
+            body: `${item.subject} at ${timeText}${roomText}. Your class starts in 5 minutes.`,
+            tag: reminderKey,
+          });
+
+          localStorage.setItem(reminderKey, "1");
+        }
+      });
+    }
+
+    checkClassReminders();
+    const interval = window.setInterval(checkClassReminders, 15000);
+    return () => window.clearInterval(interval);
+  }, [userId, schedule]);
+
+  useEffect(() => {
+    let mounted = true;
+
+    async function getSession() {
+      const {
+        data: { session: currentSession },
+      } = await supabase.auth.getSession();
+
+      if (!mounted) return;
+      setSession(currentSession);
+      setAuthLoading(false);
+    }
+
+    getSession();
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, currentSession) => {
+      setSession(currentSession);
+    });
+
+    return () => {
+      mounted = false;
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
+    async function loadSchedule() {
+      if (!userId) {
+        setSchedule([]);
+        setLoading(false);
+        return;
+      }
+
+      setLoading(true);
+      setScheduleError("");
+
+      const { data, error } = await supabase
+        .from("weekly_schedule")
+        .select("*")
+        .eq("user_id", userId)
+        .order("start_time", { ascending: true });
+
+      if (error) {
+        console.error("Schedule load error:", error);
+        setScheduleError("Failed to load your schedule.");
+        setSchedule([]);
+      } else {
+        setSchedule(data || []);
+      }
+
+      setLoading(false);
+    }
+
+    loadSchedule();
+  }, [userId]);
+
+  function navigate(nextPage) {
+    setPage(nextPage);
+    setMenuOpen(false);
+  }
+
+  async function logout() {
+    const { error } = await supabase.auth.signOut();
+
+    if (error) {
+      console.error("Logout error:", error);
+      alert("Failed to logout.");
+    } else {
+      setMenuOpen(false);
+    }
+  }
 
   if (authLoading) {
-    return <div>Loading...</div>;
+    return <div className="screen-message">Loading...</div>;
   }
 
   if (!session) {
@@ -120,7 +221,26 @@ useEffect(() => {
 
   return (
     <div className="app">
-      <aside className="sidebar">
+      <button
+        className="menu-button"
+        aria-label="Open menu"
+        aria-expanded={menuOpen}
+        onClick={() => setMenuOpen((open) => !open)}
+      >
+        <span></span>
+        <span></span>
+        <span></span>
+      </button>
+
+      {menuOpen && (
+        <button
+          className="menu-backdrop"
+          aria-label="Close menu"
+          onClick={() => setMenuOpen(false)}
+        />
+      )}
+
+      <aside className={`sidebar ${menuOpen ? "sidebar-open" : ""}`}>
         <div className="logo">
           <div className="logo-icon">CS</div>
           <div>
@@ -131,68 +251,56 @@ useEffect(() => {
 
         <nav>
           <button
-            className={page === "today" ? "nav-item active" : "nav-item"}
-            onClick={() => setPage("today")}
+            className={`nav-item ${page === "today" ? "active" : ""}`}
+            onClick={() => navigate("today")}
           >
             <span>⌂</span>
-            Today
+            <b>Today</b>
           </button>
 
           <button
-            className={page === "schedule" ? "nav-item active" : "nav-item"}
-            onClick={() => setPage("schedule")}
+            className={`nav-item ${page === "schedule" ? "active" : ""}`}
+            onClick={() => navigate("schedule")}
           >
             <span>▦</span>
-            All Schedules
+            <b>All Schedules</b>
           </button>
 
           <button
-            className={page === "history" ? "nav-item active" : "nav-item"}
-            onClick={() => setPage("history")}
+            className={`nav-item ${page === "history" ? "active" : ""}`}
+            onClick={() => navigate("history")}
           >
             <span>◷</span>
-            History
+            <b>History</b>
           </button>
 
           <button
-            className={page === "manage" ? "nav-item active" : "nav-item"}
-            onClick={() => setPage("manage")}
+            className={`nav-item ${page === "manage" ? "active" : ""}`}
+            onClick={() => navigate("manage")}
           >
             <span>⚙</span>
-            Manage Schedule
+            <b>Manage Schedule</b>
           </button>
         </nav>
 
-       <div className="sidebar-bottom">
-  <div className="database-status">
-    <span className="status-dot"></span>
+        <div className="sidebar-bottom">
+          <div className="database-status">
+            <span className="status-dot"></span>
+            <div>
+              <strong>Database</strong>
+              <small>Connected</small>
+            </div>
+          </div>
 
-    <div>
-      <strong>Database</strong>
-      <small>Ready to connect</small>
-    </div>
-  </div>
-
-  <button
-    className="logout-button"
-    onClick={async () => {
-      const { error } = await supabase.auth.signOut();
-
-      if (error) {
-        console.error("Logout error:", error);
-        alert("Failed to logout.");
-      }
-    }}
-  >
-    Logout
-  </button>
-</div>
+          <button className="logout-button" onClick={logout}>
+            Logout
+          </button>
+        </div>
       </aside>
-
 
       <main className="main">
         <header className="topbar">
-          <div>
+          <div className="topbar-title">
             <p className="top-label">COLLEGE SCHEDULE</p>
             <h1>
               {page === "today" && "Today's Classes"}
@@ -209,27 +317,41 @@ useEffect(() => {
               <small>{today}</small>
             </div>
           </div>
+
+          <button
+            type="button"
+            className="notification-button"
+            onClick={enableNotifications}
+            disabled={notificationPermission === "granted" || notificationPermission === "unsupported"}
+          >
+            {notificationPermission === "granted" ? "Reminders On" : "Enable Reminders"}
+          </button>
         </header>
+
+        {scheduleError && (
+          <div className="error-banner">{scheduleError}</div>
+        )}
 
         {page === "today" && (
           <TodayPage
-  today={today}
-  schedule={schedule}
-  loading={loading}
-  userId={userId}
-/>
+            today={today}
+            schedule={schedule}
+            loading={loading}
+            userId={userId}
+          />
         )}
-{page === "schedule" && (
-  <SchedulePage schedule={schedule} />
-)}
 
-        {page === "history" && (
-          <HistoryPage userId={userId} />
-        )}
+        {page === "schedule" && <SchedulePage schedule={schedule} />}
+
+        {page === "history" && <HistoryPage userId={userId} />}
 
         {page === "manage" && (
-  <ManagePage schedule={schedule} userId={userId} />
-)}
+          <ManagePage
+            schedule={schedule}
+            userId={userId}
+            onScheduleChange={setSchedule}
+          />
+        )}
       </main>
     </div>
   );
@@ -238,18 +360,21 @@ useEffect(() => {
 function TodayPage({ today, schedule, loading, userId }) {
   const [history, setHistory] = useState([]);
   const [updatingId, setUpdatingId] = useState(null);
+  const [now, setNow] = useState(Date.now());
 
-  const classes = schedule
-    .filter((item) => item.day_of_week === today)
-    .sort((a, b) =>
-      a.start_time.localeCompare(b.start_time)
-    );
+  const todayDate = getTodayDate();
 
-  const todayDate = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Kolkata",
-  }).format(new Date());
+  const classes = useMemo(
+    () =>
+      schedule
+        .filter((item) => item.day_of_week === today)
+        .sort((a, b) => a.start_time.localeCompare(b.start_time)),
+    [schedule, today]
+  );
 
   useEffect(() => {
+    let mounted = true;
+
     async function loadHistory() {
       if (!userId) {
         setHistory([]);
@@ -260,101 +385,131 @@ function TodayPage({ today, schedule, loading, userId }) {
         .from("class_history")
         .select("*")
         .eq("user_id", userId)
-        .eq("class_date", todayDate);
+        .eq("class_date", todayDate)
+        .order("start_time", { ascending: true });
 
       if (error) {
         console.error("History load error:", error);
         return;
       }
 
-      setHistory(data || []);
+      if (mounted) setHistory(data || []);
     }
 
     loadHistory();
+
+    return () => {
+      mounted = false;
+    };
   }, [todayDate, userId]);
 
-  function getStatus(classItem) {
-    const record = history.find(
-      (item) => item.schedule_id === classItem.id
-    );
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 15000);
+    return () => window.clearInterval(timer);
+  }, []);
 
-    return record?.status || "Upcoming";
+  function getRecord(classItem) {
+    return history.find((item) => item.schedule_id === classItem.id);
   }
 
-async function updateStatus(classItem, newStatus) {
-  setUpdatingId(classItem.id);
+  function canModify(record) {
+    if (!record) return true;
+    if (!record.status_set_at) return record.status === "Upcoming";
 
-  const existingRecord = history.find(
-    (item) => item.schedule_id === classItem.id
-  );
-
-  const historyData = {
-    user_id: userId,
-    schedule_id: classItem.id,
-    class_date: todayDate,
-    day_of_week: classItem.day_of_week,
-    start_time: classItem.start_time,
-    end_time: classItem.end_time,
-    subject: classItem.subject,
-    class_type: classItem.class_type,
-    room: classItem.room,
-    teacher: classItem.teacher,
-    status: newStatus,
-  };
-
-  let result;
-
-  if (existingRecord) {
-    result = await supabase
-      .from("class_history")
-      .update(historyData)
-      .eq("id", existingRecord.id)
-      .eq("user_id", userId)
-      .select()
-      .single();
-  } else {
-    result = await supabase
-      .from("class_history")
-      .insert([historyData])
-      .select()
-      .single();
+    const setAt = new Date(record.status_set_at).getTime();
+    return Number.isFinite(setAt) && now < setAt + 60 * 60 * 1000;
   }
 
-  if (result.error) {
-    console.error("Status update error:", result.error);
-    alert("Failed to update class status.");
-    setUpdatingId(null);
-    return;
-  }
-
-  const savedRecord = result.data;
-
-  setHistory((current) => {
-    if (existingRecord) {
-      return current.map((item) =>
-        item.id === existingRecord.id
-          ? savedRecord
-          : item
-      );
+  function getLockText(record) {
+    if (!record) return "";
+    if (!record.status_set_at) {
+      return record.status === "Upcoming" ? "Choose a status" : "Locked";
     }
 
-    return [...current, savedRecord];
-  });
+    const remaining =
+      new Date(record.status_set_at).getTime() + 60 * 60 * 1000 - now;
 
-  setUpdatingId(null);
-}
+    if (remaining <= 0) return "Locked";
+
+    const minutes = Math.max(1, Math.ceil(remaining / 60000));
+    return `${minutes} min left to change`;
+  }
+
+  async function updateStatus(classItem, newStatus) {
+    const existingRecord = getRecord(classItem);
+
+    if (existingRecord && !canModify(existingRecord)) {
+      return;
+    }
+
+    setUpdatingId(classItem.id);
+
+    const historyData = {
+      user_id: userId,
+      schedule_id: classItem.id,
+      class_date: todayDate,
+      day_of_week: classItem.day_of_week,
+      start_time: classItem.start_time,
+      end_time: classItem.end_time,
+      subject: classItem.subject,
+      class_type: classItem.class_type,
+      room: classItem.room || null,
+      teacher: classItem.teacher || null,
+      notes: classItem.notes || null,
+      status: newStatus,
+      status_set_at: existingRecord?.status_set_at ?? null,
+    };
+
+    let result;
+
+    if (existingRecord) {
+      result = await supabase
+        .from("class_history")
+        .update(historyData)
+        .eq("id", existingRecord.id)
+        .eq("user_id", userId)
+        .select()
+        .single();
+    } else {
+      historyData.status_set_at = new Date().toISOString();
+      result = await supabase
+        .from("class_history")
+        .insert([historyData])
+        .select()
+        .single();
+    }
+
+    if (result.error) {
+      console.error("Status update error:", result.error);
+      alert(
+        result.error.message?.includes("STATUS_CHANGE_LOCKED")
+          ? "This status is locked. The 1-hour change window has ended."
+          : "Failed to update class status."
+      );
+      setUpdatingId(null);
+      return;
+    }
+
+    setHistory((current) => {
+      if (existingRecord) {
+        return current.map((item) =>
+          item.id === existingRecord.id ? result.data : item
+        );
+      }
+
+      return [...current, result.data];
+    });
+
+    setUpdatingId(null);
+  }
 
   return (
     <>
       <section className="welcome-card">
         <div>
           <span className="today-badge">TODAY</span>
-
           <h2>{today}</h2>
-
-          <p>
-            {todayDate}
-          </p>
+          <p>{todayDate}</p>
         </div>
 
         <div className="class-count">
@@ -364,140 +519,95 @@ async function updateStatus(classItem, newStatus) {
       </section>
 
       <section className="section">
-
         <div className="section-heading">
           <h2>Today's Schedule</h2>
-
-          <span>
-            {classes.length} classes
-          </span>
+          <span>{classes.length} classes</span>
         </div>
 
         {loading ? (
           <div className="empty-state">
             <h3>Loading schedule...</h3>
-
-            <p>
-              Fetching classes from database.
-            </p>
+            <p>Fetching classes from database.</p>
           </div>
         ) : classes.length === 0 ? (
           <div className="empty-state">
             <h3>No classes today</h3>
-
-            <p>
-              There are no classes scheduled for today.
-            </p>
+            <p>There are no classes scheduled for today.</p>
           </div>
         ) : (
           <div className="class-list">
-
             {classes.map((item) => {
-              const status = getStatus(item);
+              const record = getRecord(item);
+              const status = record?.status || "Upcoming";
+              const editable = canModify(record);
+              const lockText = getLockText(record);
 
               return (
-                <div
-                  className="class-card"
-                  key={item.id}
-                >
-
+                <div className="class-card" key={item.id}>
                   <div className="class-time">
-                    {item.start_time.slice(0, 5)}
+                    {formatTime(item.start_time)}
+                    {item.end_time && (
+                      <small>{formatTime(item.end_time)}</small>
+                    )}
                   </div>
 
                   <div className="class-info">
                     <h3>{item.subject}</h3>
-
-                    <span>
-                      {item.class_type || "Other"}
-                    </span>
+                    <span>{item.class_type || "Other"}</span>
+                    <div className="class-meta">
+                      <span>{formatRoom(item.room)}</span>
+                      {item.teacher && <span>{item.teacher}</span>}
+                    </div>
                   </div>
 
                   <div className="status-controls">
-
-                    <span
-                      className={`class-status ${status
-                        .toLowerCase()
-                        .replace(" ", "-")}`}
-                    >
-                      {status}
-                    </span>
-
-                    <div className="status-buttons">
-
-                      <button
-                        className={
-                          status === "Done"
-                            ? "status-btn selected"
-                            : "status-btn"
-                        }
-                        disabled={
-                          updatingId === item.id
-                        }
-                        onClick={() =>
-                          updateStatus(
-                            item,
-                            "Done"
-                          )
-                        }
+                    <div className="status-main">
+                      <span
+                        className={`class-status ${getStatusClass(status)}`}
                       >
-                        Done
-                      </button>
-
-                      <button
-                        className={
-                          status === "Cancelled"
-                            ? "status-btn selected"
-                            : "status-btn"
-                        }
-                        disabled={
-                          updatingId === item.id
-                        }
-                        onClick={() =>
-                          updateStatus(
-                            item,
-                            "Cancelled"
-                          )
-                        }
-                      >
-                        Cancelled
-                      </button>
-
+                        {status}
+                      </span>
+                      {lockText && (
+                        <small className="status-lock-text">
+                          {lockText}
+                        </small>
+                      )}
                     </div>
 
+                    <div className="status-buttons">
+                      {STATUS_OPTIONS.map((option) => (
+                        <button
+                          key={option}
+                          className={`status-btn ${
+                            status === option ? "selected" : ""
+                          } ${!editable ? "locked" : ""}`}
+                          disabled={
+                            updatingId === item.id || !editable
+                          }
+                          onClick={() => updateStatus(item, option)}
+                        >
+                          {option}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-
                 </div>
               );
             })}
-
           </div>
         )}
-
       </section>
     </>
   );
 }
 
 function SchedulePage({ schedule }) {
-  const allDays = [
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-    "Friday",
-    "Saturday",
-    "Sunday",
-  ];
-
   return (
     <section className="schedule-grid">
-      {allDays.map((day) => {
+      {ALL_DAYS.map((day) => {
         const dayClasses = schedule
           .filter((item) => item.day_of_week === day)
-          .sort((a, b) =>
-            a.start_time.localeCompare(b.start_time)
-          );
+          .sort((a, b) => a.start_time.localeCompare(b.start_time));
 
         return (
           <div className="day-card" key={day}>
@@ -508,22 +618,19 @@ function SchedulePage({ schedule }) {
 
             <div className="day-classes">
               {dayClasses.length === 0 ? (
-                <p className="no-day-classes">
-                  No classes
-                </p>
+                <p className="no-day-classes">No classes</p>
               ) : (
                 dayClasses.map((item) => (
                   <div className="mini-class" key={item.id}>
                     <strong>
-                      {item.start_time.slice(0, 5)}
+                      {formatTime(item.start_time)}
+                      {item.end_time && ` - ${formatTime(item.end_time)}`}
                     </strong>
 
                     <div>
                       <b>{item.subject}</b>
-
-                      <small>
-                        {item.class_type || "Other"}
-                      </small>
+                      <small>{item.class_type || "Other"}</small>
+                      <small>{formatRoom(item.room)}</small>
                     </div>
                   </div>
                 ))
@@ -557,9 +664,7 @@ function HistoryPage({ userId }) {
       .order("class_date", { ascending: false })
       .order("start_time", { ascending: true });
 
-    if (date) {
-      query = query.eq("class_date", date);
-    }
+    if (date) query = query.eq("class_date", date);
 
     const { data, error } = await query;
 
@@ -588,17 +693,13 @@ function HistoryPage({ userId }) {
   }
 
   const groupedHistory = history.reduce((groups, item) => {
-    if (!groups[item.class_date]) {
-      groups[item.class_date] = [];
-    }
-
+    if (!groups[item.class_date]) groups[item.class_date] = [];
     groups[item.class_date].push(item);
     return groups;
   }, {});
 
   function formatDate(dateString) {
     const date = new Date(dateString + "T00:00:00");
-
     return date.toLocaleDateString("en-IN", {
       weekday: "long",
       day: "numeric",
@@ -621,16 +722,8 @@ function HistoryPage({ userId }) {
             value={selectedDate}
             onChange={(e) => setSelectedDate(e.target.value)}
           />
-
-          <button onClick={handleSearch}>
-            Search
-          </button>
-
-          {selectedDate && (
-            <button onClick={clearSearch}>
-              Clear
-            </button>
-          )}
+          <button onClick={handleSearch}>Search</button>
+          {selectedDate && <button onClick={clearSearch}>Clear</button>}
         </div>
       </section>
 
@@ -647,71 +740,63 @@ function HistoryPage({ userId }) {
         </section>
       ) : (
         <div className="history-groups">
-          {Object.entries(groupedHistory).map(
-            ([date, classes]) => (
-              <section className="history-day" key={date}>
-                <div className="history-day-header">
-                  <div>
-                    <h2>{formatDate(date)}</h2>
-                    <p>{classes.length} classes</p>
-                  </div>
-                </div>
+          {Object.entries(groupedHistory).map(([date, classes]) => (
+            <section className="history-day" key={date}>
+              <div className="history-day-header">
+                <h2>{formatDate(date)}</h2>
+                <p>{classes.length} classes</p>
+              </div>
 
-                <div className="class-list">
-                  {classes.map((item) => (
-                    <div
-                      className="class-card"
-                      key={item.id}
-                    >
-                      <div className="class-time">
-                        {item.start_time.slice(0, 5)}
-                      </div>
-
-                      <div className="class-info">
-                        <h3>{item.subject}</h3>
-                        <span>
-                          {item.class_type || "Other"}
-                        </span>
-                      </div>
-
-                      <span
-                        className={`class-status ${item.status
-                          .toLowerCase()
-                          .replace(" ", "-")}`}
-                      >
-                        {item.status}
-                      </span>
+              <div className="class-list">
+                {classes.map((item) => (
+                  <div className="class-card" key={item.id}>
+                    <div className="class-time">
+                      {formatTime(item.start_time)}
+                      {item.end_time && (
+                        <small>{formatTime(item.end_time)}</small>
+                      )}
                     </div>
-                  ))}
-                </div>
-              </section>
-            )
-          )}
+
+                    <div className="class-info">
+                      <h3>{item.subject}</h3>
+                      <span>{item.class_type || "Other"}</span>
+                      <div className="class-meta">
+                        <span>{formatRoom(item.room)}</span>
+                        {item.teacher && <span>{item.teacher}</span>}
+                      </div>
+                    </div>
+
+                    <span
+                      className={`class-status ${getStatusClass(
+                        item.status
+                      )}`}
+                    >
+                      {item.status}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </section>
+          ))}
         </div>
       )}
     </>
   );
 }
 
-function ManagePage({ schedule, userId }) {
-  const allDays = [
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-    "Friday",
-    "Saturday",
-    "Sunday",
-  ];
-
+function ManagePage({ schedule, userId, onScheduleChange }) {
   const [showForm, setShowForm] = useState(false);
   const [day, setDay] = useState("Monday");
   const [startTime, setStartTime] = useState("");
   const [endTime, setEndTime] = useState("");
   const [subject, setSubject] = useState("");
   const [type, setType] = useState("Major");
+  const [room, setRoom] = useState("");
+  const [teacher, setTeacher] = useState("");
+  const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
   const [editingId, setEditingId] = useState(null);
+  const formRef = useRef(null);
 
   function resetForm() {
     setDay("Monday");
@@ -719,6 +804,9 @@ function ManagePage({ schedule, userId }) {
     setEndTime("");
     setSubject("");
     setType("Major");
+    setRoom("");
+    setTeacher("");
+    setNotes("");
     setEditingId(null);
     setShowForm(false);
   }
@@ -729,19 +817,33 @@ function ManagePage({ schedule, userId }) {
     setEndTime("");
     setSubject("");
     setType("Major");
+    setRoom("");
+    setTeacher("");
+    setNotes("");
     setEditingId(null);
     setShowForm(true);
   }
 
+  useEffect(() => {
+    if (!showForm || !formRef.current) return;
+
+    // When Add Class/Edit is opened from a day card, bring the form into view
+    // so the user can start filling it immediately.
+    requestAnimationFrame(() => {
+      formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  }, [showForm, editingId]);
+
   function startEdit(item) {
     setEditingId(item.id);
     setDay(item.day_of_week);
-    setStartTime(item.start_time.slice(0, 5));
-    setEndTime(
-      item.end_time ? item.end_time.slice(0, 5) : ""
-    );
-    setSubject(item.subject);
+    setStartTime(formatTime(item.start_time));
+    setEndTime(formatTime(item.end_time));
+    setSubject(item.subject || "");
     setType(item.class_type || "Major");
+    setRoom(item.room || "");
+    setTeacher(item.teacher || "");
+    setNotes(item.notes || "");
     setShowForm(true);
   }
 
@@ -753,9 +855,12 @@ function ManagePage({ schedule, userId }) {
       return;
     }
 
-    const dayClasses = schedule.filter(
-      (item) => item.day_of_week === day
-    );
+    if (endTime && endTime <= startTime) {
+      alert("End time must be later than start time.");
+      return;
+    }
+
+    const dayClasses = schedule.filter((item) => item.day_of_week === day);
 
     if (!editingId && dayClasses.length >= 12) {
       alert(`Maximum 12 classes allowed for ${day}.`);
@@ -771,49 +876,54 @@ function ManagePage({ schedule, userId }) {
       end_time: endTime || null,
       subject: subject.trim(),
       class_type: type,
+      room: room.trim() || null,
+      teacher: teacher.trim() || null,
+      notes: notes.trim() || null,
     };
 
-    let error;
+    let result;
 
     if (editingId) {
-      const result = await supabase
+      result = await supabase
         .from("weekly_schedule")
         .update(classData)
         .eq("id", editingId)
-        .eq("user_id", userId);
-
-      error = result.error;
+        .eq("user_id", userId)
+        .select()
+        .single();
     } else {
-      const result = await supabase
+      result = await supabase
         .from("weekly_schedule")
-        .insert([classData]);
-
-      error = result.error;
+        .insert([classData])
+        .select()
+        .single();
     }
 
     setSaving(false);
 
-    if (error) {
-      console.error("Save class error:", error);
-      alert("Failed to save class.");
+    if (result.error) {
+      console.error("Save class error:", result.error);
+      alert(`Failed to save class: ${result.error.message}`);
       return;
     }
 
-    alert(
-      editingId
-        ? "Class updated successfully!"
-        : "Class added successfully!"
-    );
+    if (editingId) {
+      onScheduleChange((current) =>
+        current.map((item) =>
+          item.id === editingId ? result.data : item
+        )
+      );
+    } else {
+      onScheduleChange((current) => [...current, result.data]);
+    }
 
     resetForm();
-    window.location.reload();
   }
 
   async function deleteClass(id) {
     const confirmed = window.confirm(
       "Are you sure you want to delete this class?"
     );
-
     if (!confirmed) return;
 
     const { error } = await supabase
@@ -828,8 +938,7 @@ function ManagePage({ schedule, userId }) {
       return;
     }
 
-    alert("Class deleted successfully!");
-    window.location.reload();
+    onScheduleChange((current) => current.filter((item) => item.id !== id));
   }
 
   return (
@@ -842,21 +951,20 @@ function ManagePage({ schedule, userId }) {
       </section>
 
       {showForm && (
-        <section className="add-class-card">
-          <h2>
-            {editingId ? "Edit Class" : `Add Class — ${day}`}
-          </h2>
+        <section ref={formRef} className="add-class-card">
+          <div className="form-title-row">
+            <h2>{editingId ? "Edit Class" : `Add Class — ${day}`}</h2>
+            <button type="button" className="form-close" onClick={resetForm}>
+              ×
+            </button>
+          </div>
 
           <form onSubmit={saveClass}>
             <div className="form-grid">
               <div className="form-group">
                 <label>Day</label>
-
-                <select
-                  value={day}
-                  onChange={(e) => setDay(e.target.value)}
-                >
-                  {allDays.map((dayName) => (
+                <select value={day} onChange={(e) => setDay(e.target.value)}>
+                  {ALL_DAYS.map((dayName) => (
                     <option key={dayName} value={dayName}>
                       {dayName}
                     </option>
@@ -866,81 +974,100 @@ function ManagePage({ schedule, userId }) {
 
               <div className="form-group">
                 <label>Start Time</label>
-
                 <input
                   type="time"
                   value={startTime}
-                  onChange={(e) =>
-                    setStartTime(e.target.value)
-                  }
+                  onChange={(e) => setStartTime(e.target.value)}
                   required
                 />
               </div>
 
               <div className="form-group">
                 <label>End Time</label>
-
                 <input
                   type="time"
                   value={endTime}
-                  onChange={(e) =>
-                    setEndTime(e.target.value)
-                  }
+                  onChange={(e) => setEndTime(e.target.value)}
                 />
               </div>
 
               <div className="form-group">
                 <label>Subject</label>
-
                 <input
                   type="text"
-                  placeholder="e.g. Mathematics"
+                  list="subject-options"
+                  placeholder="Start typing a subject..."
                   value={subject}
-                  onChange={(e) =>
-                    setSubject(e.target.value)
-                  }
+                  onChange={(e) => setSubject(e.target.value)}
                   required
                 />
+                <datalist id="subject-options">
+                  {SUBJECT_OPTIONS.map((subjectName) => (
+                    <option key={subjectName} value={subjectName} />
+                  ))}
+                </datalist>
               </div>
 
               <div className="form-group">
                 <label>Type</label>
-
-                <select
-                  value={type}
-                  onChange={(e) =>
-                    setType(e.target.value)
-                  }
-                >
+                <select value={type} onChange={(e) => setType(e.target.value)}>
                   <option value="Major">Major</option>
                   <option value="Minor">Minor</option>
                   <option value="VAC">VAC</option>
                   <option value="SEC">SEC</option>
                   <option value="AEC">AEC</option>
+                  <option value="IDC">IDC</option>
+                  <option value="MDC">MDC</option>
                   <option value="GE">GE</option>
                   <option value="Other">Other</option>
                 </select>
               </div>
+
+              <div className="form-group">
+                <label>Room</label>
+                <input
+                  type="text"
+                  placeholder="e.g. R-5"
+                  value={room}
+                  onChange={(e) => setRoom(e.target.value)}
+                />
+              </div>
+
+              <div className="form-group">
+                <label>Teacher (optional)</label>
+                <input
+                  type="text"
+                  placeholder="e.g. Dr. Sharma"
+                  value={teacher}
+                  onChange={(e) => setTeacher(e.target.value)}
+                />
+              </div>
+
+              <div className="form-group form-group-full">
+                <label>Notes (optional)</label>
+                <input
+                  type="text"
+                  placeholder="Any extra information"
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                />
+              </div>
             </div>
 
             <div className="form-actions">
-              <button
-                type="button"
-                onClick={resetForm}
-              >
+              <button type="button" onClick={resetForm}>
                 Cancel
               </button>
-
               <button
                 type="submit"
-                className="primary-button"
+                className="primary-button save-button"
                 disabled={saving}
               >
                 {saving
                   ? "Saving..."
                   : editingId
-                  ? "Update Class"
-                  : "Add Class"}
+                  ? "Save Changes"
+                  : "Save Class"}
               </button>
             </div>
           </form>
@@ -948,14 +1075,10 @@ function ManagePage({ schedule, userId }) {
       )}
 
       <section className="schedule-grid">
-        {allDays.map((dayName) => {
+        {ALL_DAYS.map((dayName) => {
           const dayClasses = schedule
-            .filter(
-              (item) => item.day_of_week === dayName
-            )
-            .sort((a, b) =>
-              a.start_time.localeCompare(b.start_time)
-            );
+            .filter((item) => item.day_of_week === dayName)
+            .sort((a, b) => a.start_time.localeCompare(b.start_time));
 
           const isFull = dayClasses.length >= 12;
 
@@ -964,17 +1087,13 @@ function ManagePage({ schedule, userId }) {
               <div className="day-header">
                 <div>
                   <h2>{dayName}</h2>
-                  <small>
-                    {dayClasses.length} / 12 classes
-                  </small>
+                  <small>{dayClasses.length} / 12 classes</small>
                 </div>
 
                 <button
                   className="day-add-button"
                   disabled={isFull}
-                  onClick={() =>
-                    openAddForm(dayName)
-                  }
+                  onClick={() => openAddForm(dayName)}
                 >
                   {isFull ? "Full" : "+ Add Class"}
                 </button>
@@ -984,53 +1103,27 @@ function ManagePage({ schedule, userId }) {
                 {dayClasses.length === 0 ? (
                   <div className="no-day-classes">
                     <p>No classes added</p>
-
-                    <button
-                      onClick={() =>
-                        openAddForm(dayName)
-                      }
-                    >
+                    <button onClick={() => openAddForm(dayName)}>
                       Add your first class
                     </button>
                   </div>
                 ) : (
                   dayClasses.map((item) => (
-                    <div
-                      className="manage-class"
-                      key={item.id}
-                    >
-                      <div>
+                    <div className="manage-class" key={item.id}>
+                      <div className="manage-class-info">
                         <strong>
-                          {item.start_time.slice(0, 5)}
-                          {item.end_time
-                            ? ` - ${item.end_time.slice(
-                                0,
-                                5
-                              )}`
-                            : ""}
+                          {formatTime(item.start_time)}
+                          {item.end_time && ` - ${formatTime(item.end_time)}`}
                         </strong>
-
                         <b>{item.subject}</b>
-
                         <small>
-                          {item.class_type || "Other"}
+                          {item.class_type || "Other"} • {formatRoom(item.room)}
                         </small>
                       </div>
 
                       <div className="action-buttons">
-                        <button
-                          onClick={() =>
-                            startEdit(item)
-                          }
-                        >
-                          Edit
-                        </button>
-
-                        <button
-                          onClick={() =>
-                            deleteClass(item.id)
-                          }
-                        >
+                        <button onClick={() => startEdit(item)}>Edit</button>
+                        <button onClick={() => deleteClass(item.id)}>
                           Delete
                         </button>
                       </div>
@@ -1046,8 +1139,6 @@ function ManagePage({ schedule, userId }) {
   );
 }
 
-export default App;
-
 function AuthPage() {
   const [isLogin, setIsLogin] = useState(true);
   const [email, setEmail] = useState("");
@@ -1057,27 +1148,17 @@ function AuthPage() {
 
   async function handleSubmit(e) {
     e.preventDefault();
-
     setLoading(true);
     setMessage("");
 
     if (isLogin) {
-      const { error } =
-        await supabase.auth.signInWithPassword({
-          email,
-          password,
-        });
-
-      if (error) {
-        setMessage(error.message);
-      }
+      const { error } = await supabase.auth.signInWithPassword({
+        email,
+        password,
+      });
+      if (error) setMessage(error.message);
     } else {
-      const { error } =
-        await supabase.auth.signUp({
-          email,
-          password,
-        });
-
+      const { error } = await supabase.auth.signUp({ email, password });
       if (error) {
         setMessage(error.message);
       } else {
@@ -1094,12 +1175,7 @@ function AuthPage() {
     <div className="auth-page">
       <div className="auth-card">
         <h1>College Schedule</h1>
-
-        <p>
-          {isLogin
-            ? "Login to your account"
-            : "Create your account"}
-        </p>
+        <p>{isLogin ? "Login to your account" : "Create your account"}</p>
 
         <form onSubmit={handleSubmit}>
           <input
@@ -1109,7 +1185,6 @@ function AuthPage() {
             onChange={(e) => setEmail(e.target.value)}
             required
           />
-
           <input
             type="password"
             placeholder="Password"
@@ -1118,23 +1193,16 @@ function AuthPage() {
             required
             minLength={6}
           />
-
           <button
             type="submit"
             className="primary-button"
             disabled={loading}
           >
-            {loading
-              ? "Please wait..."
-              : isLogin
-              ? "Login"
-              : "Create Account"}
+            {loading ? "Please wait..." : isLogin ? "Login" : "Create Account"}
           </button>
         </form>
 
-        {message && (
-          <p className="auth-message">{message}</p>
-        )}
+        {message && <p className="auth-message">{message}</p>}
 
         <button
           className="auth-switch"
@@ -1143,11 +1211,11 @@ function AuthPage() {
             setMessage("");
           }}
         >
-          {isLogin
-            ? "Create a new account"
-            : "Already have an account? Login"}
+          {isLogin ? "Create a new account" : "Already have an account? Login"}
         </button>
       </div>
     </div>
   );
 }
+
+export default App;
