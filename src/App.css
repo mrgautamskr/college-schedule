@@ -1646,3 +1646,292 @@ nav {
     display: none;
   }
 }
+
+/* Holiday list / date-range holiday UI */
+.holiday-page-header {
+  background: white;
+  border: 1px solid #e5e9f0;
+  border-radius: 15px;
+  padding: 20px 22px;
+  margin-bottom: 18px;
+}
+
+.holiday-page-header h2,
+.holiday-form-card h2,
+.holiday-list-card h2 {
+  margin: 0;
+  color: #20283a;
+  font-size: 20px;
+}
+
+.holiday-page-header p,
+.holiday-form-card .form-title-row p,
+.holiday-list-card .history-section-title p {
+  margin: 5px 0 0;
+  color: #8992a2;
+  font-size: 12px;
+}
+
+.holiday-form-card,
+.holiday-list-card {
+  background: white;
+  border: 1px solid #e5e9f0;
+  border-radius: 15px;
+  padding: 20px 22px;
+  margin-bottom: 20px;
+}
+
+.holiday-form-grid {
+  display: grid;
+  grid-template-columns: minmax(220px, 1.5fr) minmax(160px, 1fr) minmax(160px, 1fr) minmax(130px, .7fr);
+  gap: 15px;
+  margin-top: 20px;
+  align-items: end;
+}
+
+.holiday-name-field {
+  min-width: 0;
+}
+
+.holiday-day-count {
+  min-height: 43px;
+  border: 1px solid #e5e9f0;
+  border-radius: 9px;
+  background: #f8fafc;
+  padding: 8px 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.holiday-day-count span {
+  color: #687286;
+  font-size: 11px;
+}
+
+.holiday-day-count strong {
+  color: #4f46e5;
+  font-size: 18px;
+}
+
+.holiday-day-count small {
+  color: #8992a2;
+  font-size: 10px;
+}
+
+.holiday-form-actions {
+  justify-content: flex-end;
+  margin-top: 18px;
+}
+
+.holiday-upcoming-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.holiday-upcoming-card {
+  border: 1px solid #fde68a;
+  background: #fffdf5;
+  border-radius: 13px;
+  padding: 13px 15px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.holiday-upcoming-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.holiday-upcoming-info strong,
+.holiday-upcoming-info span,
+.holiday-upcoming-info small {
+  display: block;
+}
+
+.holiday-upcoming-info strong {
+  color: #20283a;
+  font-size: 13px;
+}
+
+.holiday-upcoming-info span {
+  margin-top: 3px;
+  color: #92400e;
+  font-size: 11px;
+}
+
+.holiday-upcoming-info small {
+  margin-top: 3px;
+  color: #8992a2;
+  font-size: 10px;
+}
+
+.holiday-upcoming-badge {
+  flex-shrink: 0;
+  border: 1px solid #fde68a;
+  background: #fffbeb;
+  color: #92400e;
+  border-radius: 20px;
+  padding: 6px 10px;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.today-holiday-pill {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid #fde68a;
+  background: #fffbeb;
+  color: #92400e;
+  border-radius: 20px;
+  padding: 5px 9px;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.holiday-history-card-large {
+  display: block;
+  padding: 15px;
+}
+
+.holiday-history-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.holiday-history-top > div:nth-child(2) {
+  flex: 1;
+  min-width: 0;
+}
+
+.holiday-history-top strong,
+.holiday-history-top small {
+  display: block;
+}
+
+.holiday-history-top small {
+  margin-top: 3px;
+  color: #8992a2;
+  font-size: 11px;
+}
+
+.holiday-class-history {
+  margin-top: 14px;
+  padding-top: 13px;
+  border-top: 1px solid #f0f1f5;
+}
+
+.holiday-class-history h3 {
+  margin: 0 0 9px;
+  font-size: 12px;
+  color: #4b5568;
+}
+
+.holiday-class-history > p {
+  margin: 0;
+  color: #8992a2;
+  font-size: 11px;
+}
+
+.holiday-class-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.holiday-class-history-row {
+  display: grid;
+  grid-template-columns: 105px 90px minmax(120px, 1fr) minmax(130px, 1fr);
+  gap: 8px;
+  align-items: center;
+  padding: 9px 10px;
+  background: #f8fafc;
+  border-radius: 9px;
+}
+
+.holiday-class-history-row strong,
+.holiday-class-history-row span,
+.holiday-class-history-row b,
+.holiday-class-history-row small {
+  font-size: 10px;
+}
+
+.holiday-class-history-row strong {
+  color: #687286;
+}
+
+.holiday-class-history-row span {
+  color: #4f46e5;
+  font-weight: 700;
+}
+
+.holiday-class-history-row b {
+  color: #20283a;
+}
+
+.holiday-class-history-row small {
+  color: #8992a2;
+}
+
+@media (max-width: 900px) {
+  .holiday-form-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .holiday-name-field {
+    grid-column: 1 / -1;
+  }
+
+  .holiday-class-history-row {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+@media (max-width: 700px) {
+  .holiday-form-card,
+  .holiday-list-card,
+  .holiday-page-header {
+    padding: 15px;
+  }
+
+  .holiday-form-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .holiday-name-field {
+    grid-column: auto;
+  }
+
+  .holiday-day-count {
+    justify-content: space-between;
+  }
+
+  .holiday-form-actions {
+    justify-content: stretch;
+  }
+
+  .holiday-form-actions button {
+    width: 100%;
+  }
+
+  .holiday-upcoming-card {
+    align-items: flex-start;
+  }
+
+  .holiday-upcoming-badge {
+    font-size: 9px;
+  }
+
+  .holiday-history-top > span {
+    display: none;
+  }
+
+  .holiday-class-history-row {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+}
