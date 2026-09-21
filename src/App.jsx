@@ -1084,6 +1084,7 @@ function HolidayPage({ userId }) {
   const [loading, setLoading] = useState(true);
   const [historyLoading, setHistoryLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [editingHolidayId, setEditingHolidayId] = useState(null);
 
   async function loadHolidays() {
     if (!userId) {
@@ -1165,10 +1166,80 @@ function HolidayPage({ userId }) {
   const dayCount = calculateDaysInclusive(startDate, endDate);
   const dateError = startDate && endDate && endDate < startDate;
 
+  function resetHolidayForm() {
+    setHolidayName("");
+    setStartDate(getTodayDate());
+    setEndDate(getTodayDate());
+    setEditingHolidayId(null);
+  }
+
+  function startEditHoliday(holiday) {
+    setEditingHolidayId(holiday.id);
+    setHolidayName(holiday.holiday_name || "");
+    setStartDate(holiday.start_date);
+    setEndDate(holiday.end_date);
+    window.setTimeout(() => {
+      document.querySelector(".holiday-form-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 0);
+  }
+
   async function addHoliday(e) {
     e.preventDefault();
     if (!holidayName.trim()) { alert("Please enter the holiday name."); return; }
     if (!startDate || !endDate || dateError) { alert("Please select a valid start and end date."); return; }
+
+    if (editingHolidayId) {
+      const todayDate = getTodayDate();
+      const existingHoliday = holidays.find((item) => item.id === editingHolidayId);
+      const hasStarted = existingHoliday && existingHoliday.start_date <= todayDate;
+
+      if (hasStarted && startDate !== existingHoliday.start_date) {
+        alert("This holiday has already started, so its start date cannot be changed. You can still edit its name and end date.");
+        return;
+      }
+
+      const overlap = holidays.some((item) => {
+        if (item.id === editingHolidayId) return false;
+        return item.start_date <= endDate && item.end_date >= startDate;
+      });
+      if (overlap) {
+        alert("These dates overlap with another holiday.");
+        return;
+      }
+
+      setSaving(true);
+      const { data, error } = await supabase
+        .from("holidays")
+        .update({
+          holiday_name: holidayName.trim(),
+          start_date: startDate,
+          end_date: endDate,
+          holiday_date: startDate,
+          day_of_week: new Date(`${startDate}T00:00:00`).toLocaleDateString("en-US", { weekday: "long" }),
+          days_count: calculateDaysInclusive(startDate, endDate),
+        })
+        .eq("id", editingHolidayId)
+        .eq("user_id", userId)
+        .select()
+        .single();
+      setSaving(false);
+
+      if (error) {
+        console.error("Update holiday error:", error);
+        alert(`Failed to update holiday: ${error.message}`);
+        return;
+      }
+
+      setHolidays((current) =>
+        current
+          .map((item) => (item.id === editingHolidayId ? data : item))
+          .filter((item) => item.end_date >= todayDate)
+          .sort((a, b) => a.start_date.localeCompare(b.start_date))
+      );
+      resetHolidayForm();
+      return;
+    }
+
     setSaving(true);
     const { data, error } = await supabase.rpc("create_holiday", {
       p_name: holidayName.trim(),
@@ -1193,6 +1264,30 @@ function HolidayPage({ userId }) {
     setEndDate(endDate);
   }
 
+  async function deleteHoliday(holiday) {
+    const confirmed = window.confirm(
+      `Delete "${holiday.holiday_name || "Holiday"}"?\n\nIf this holiday already has Holiday History records, those records will also be removed.`
+    );
+    if (!confirmed) return;
+
+    setSaving(true);
+    const { error } = await supabase
+      .from("holidays")
+      .delete()
+      .eq("id", holiday.id)
+      .eq("user_id", userId);
+    setSaving(false);
+
+    if (error) {
+      console.error("Delete holiday error:", error);
+      alert(`Failed to delete holiday: ${error.message}`);
+      return;
+    }
+
+    setHolidays((current) => current.filter((item) => item.id !== holiday.id));
+    if (editingHolidayId === holiday.id) resetHolidayForm();
+  }
+
   return (
     <>
       <section className="holiday-page-header">
@@ -1200,7 +1295,7 @@ function HolidayPage({ userId }) {
       </section>
 
       <section className="holiday-form-card">
-        <div className="form-title-row"><div><h2>Add Holiday</h2><p>Classes are added to Holiday History only when their actual holiday date arrives.</p></div></div>
+        <div className="form-title-row"><div><h2>{editingHolidayId ? "Edit Holiday" : "Add Holiday"}</h2><p>Classes are added to Holiday History only when their actual holiday date arrives.</p></div>{editingHolidayId && <button type="button" className="secondary-button holiday-cancel-edit" onClick={resetHolidayForm}>Cancel Edit</button>}</div>
         <form onSubmit={addHoliday}>
           <div className="holiday-form-grid">
             <div className="form-group holiday-name-field"><label>Holiday Name</label><input type="text" placeholder="e.g. Durga Puja Holiday" value={holidayName} onChange={(e) => setHolidayName(e.target.value)} required /></div>
@@ -1208,7 +1303,7 @@ function HolidayPage({ userId }) {
             <div className="form-group"><label>End Date</label><input type="date" value={endDate} min={startDate} onChange={(e) => setEndDate(e.target.value)} required /></div>
             <div className="holiday-day-count"><span>How many days?</span><strong>{dateError ? "—" : dayCount}</strong><small>{dateError ? "End date must be after start date" : dayCount === 1 ? "1 day" : `${dayCount} days`}</small></div>
           </div>
-          <div className="form-actions holiday-form-actions"><button type="submit" className="primary-button save-button" disabled={saving || Boolean(dateError)}>{saving ? "Adding..." : "Add Holiday"}</button></div>
+          <div className="form-actions holiday-form-actions"><button type="submit" className="primary-button save-button" disabled={saving || Boolean(dateError)}>{saving ? (editingHolidayId ? "Saving..." : "Adding...") : (editingHolidayId ? "Save Changes" : "Add Holiday")}</button></div>
         </form>
       </section>
 
@@ -1225,6 +1320,10 @@ function HolidayPage({ userId }) {
                 <div className="holiday-history-icon">H</div>
                 <div className="holiday-upcoming-info"><strong>{holiday.holiday_name || "Holiday"}</strong><span>{formatHolidayRange(holiday)}</span><small>{holiday.days_count} day{holiday.days_count === 1 ? "" : "s"}</small></div>
                 <span className="holiday-upcoming-badge">{holiday.start_date === getTodayDate() ? "Today" : "Upcoming"}</span>
+                <div className="holiday-card-actions">
+                  <button type="button" className="holiday-edit-button" onClick={() => startEditHoliday(holiday)} disabled={saving}>Edit</button>
+                  <button type="button" className="holiday-delete-button" onClick={() => deleteHoliday(holiday)} disabled={saving}>Delete</button>
+                </div>
               </div>
             ))}
           </div>

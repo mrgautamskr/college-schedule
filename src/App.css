@@ -2061,3 +2061,77 @@ nav {
     padding: 0 12px;
   }
 }
+
+/* Holiday edit / delete actions */
+.form-title-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.holiday-cancel-edit {
+  flex-shrink: 0;
+}
+
+.holiday-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.holiday-card-actions button {
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+  background: white;
+}
+
+.holiday-edit-button {
+  border: 1px solid #c7d2fe;
+  color: #4f46e5;
+}
+
+.holiday-edit-button:hover:not(:disabled) {
+  background: #eef2ff;
+}
+
+.holiday-delete-button {
+  border: 1px solid #fecaca;
+  color: #dc2626;
+}
+
+.holiday-delete-button:hover:not(:disabled) {
+  background: #fef2f2;
+}
+
+.holiday-card-actions button:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}
+
+@media (max-width: 700px) {
+  .form-title-row {
+    align-items: stretch;
+  }
+
+  .holiday-cancel-edit {
+    align-self: flex-start;
+  }
+
+  .holiday-upcoming-card {
+    flex-wrap: wrap;
+  }
+
+  .holiday-card-actions {
+    width: 100%;
+    margin-left: 42px;
+  }
+
+  .holiday-card-actions button {
+    flex: 1;
+  }
+}
