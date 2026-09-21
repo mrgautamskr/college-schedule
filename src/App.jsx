@@ -439,6 +439,7 @@ function TodayPage({ today, schedule, loading, userId }) {
   const [now, setNow] = useState(Date.now());
   const [holiday, setHoliday] = useState(null);
   const [holidayLoading, setHolidayLoading] = useState(true);
+  const [topicModal, setTopicModal] = useState({ open: false, classItem: null, status: null, topic: "" });
 
   const todayDate = getTodayDate();
 
@@ -461,22 +462,26 @@ function TodayPage({ today, schedule, loading, userId }) {
         return;
       }
 
-      const [{ data: historyData, error: historyError }, { data: holidayData, error: holidayError }] =
-        await Promise.all([
-          supabase
-            .from("class_history")
-            .select("*")
-            .eq("user_id", userId)
-            .eq("class_date", todayDate)
-            .order("start_time", { ascending: true }),
-          supabase
-            .from("holidays")
-            .select("*")
-            .eq("user_id", userId)
-            .lte("start_date", todayDate)
-            .gte("end_date", todayDate)
-            .maybeSingle(),
-        ]);
+      const { data: holidayData, error: holidayError } = await supabase
+        .from("holidays")
+        .select("*")
+        .eq("user_id", userId)
+        .lte("start_date", todayDate)
+        .gte("end_date", todayDate)
+        .maybeSingle();
+
+      // If today is a holiday, make sure only TODAY's holiday classes are recorded.
+      if (holidayData) {
+        const { error: holidayRecordError } = await supabase.rpc("record_holiday_classes_for_date", { p_date: todayDate });
+        if (holidayRecordError) console.error("Holiday class recording error:", holidayRecordError);
+      }
+
+      const { data: historyData, error: historyError } = await supabase
+        .from("class_history")
+        .select("*")
+        .eq("user_id", userId)
+        .eq("class_date", todayDate)
+        .order("start_time", { ascending: true });
 
       if (historyError) console.error("History load error:", historyError);
       if (holidayError) console.error("Holiday load error:", holidayError);
@@ -522,7 +527,7 @@ function TodayPage({ today, schedule, loading, userId }) {
     return `${Math.max(1, Math.ceil(remaining / 60000))} min left to change`;
   }
 
-  async function updateStatus(classItem, newStatus) {
+  async function saveStatus(classItem, newStatus, topic = "") {
     if (holiday) return;
     const existingRecord = getRecord(classItem);
     if (existingRecord && !canModify(existingRecord)) return;
@@ -540,6 +545,7 @@ function TodayPage({ today, schedule, loading, userId }) {
       room: classItem.room || null,
       teacher: classItem.teacher || null,
       notes: classItem.notes || null,
+      topic_taught: newStatus === "Done" ? (topic.trim() || null) : (existingRecord?.topic_taught ?? null),
       status: newStatus,
       status_set_at: existingRecord?.status_set_at ?? null,
     };
@@ -577,8 +583,53 @@ function TodayPage({ today, schedule, loading, userId }) {
     setUpdatingId(null);
   }
 
+  function updateStatus(classItem, newStatus) {
+    if (holiday) return;
+    const existingRecord = getRecord(classItem);
+    if (existingRecord && !canModify(existingRecord)) return;
+
+    if (newStatus === "Done") {
+      setTopicModal({
+        open: true,
+        classItem,
+        status: newStatus,
+        topic: existingRecord?.topic_taught || "",
+      });
+      return;
+    }
+
+    saveStatus(classItem, newStatus);
+  }
+
+  async function confirmTopic() {
+    const { classItem, status, topic } = topicModal;
+    if (!classItem) return;
+    if (!topic.trim()) {
+      alert("Please enter the topic taught in this class.");
+      return;
+    }
+    setTopicModal({ open: false, classItem: null, status: null, topic: "" });
+    await saveStatus(classItem, status, topic);
+  }
+
   return (
     <>
+      {topicModal.open && (
+        <div className="topic-modal-backdrop" onClick={() => setTopicModal({ open: false, classItem: null, status: null, topic: "" })}>
+          <div className="topic-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="topic-modal-header">
+              <div><span className="today-badge">CLASS COMPLETED</span><h2>What was taught today?</h2><p>{topicModal.classItem?.subject} • {formatTime(topicModal.classItem?.start_time || "")}</p></div>
+              <button type="button" className="topic-modal-close" onClick={() => setTopicModal({ open: false, classItem: null, status: null, topic: "" })}>×</button>
+            </div>
+            <label className="topic-label">Topic taught</label>
+            <textarea className="topic-textarea" autoFocus rows="5" placeholder="e.g. Types of Matrices and their properties" value={topicModal.topic} onChange={(e) => setTopicModal((current) => ({ ...current, topic: e.target.value }))} />
+            <div className="topic-modal-actions">
+              <button type="button" className="secondary-button" onClick={() => setTopicModal({ open: false, classItem: null, status: null, topic: "" })}>Cancel</button>
+              <button type="button" className="primary-button save-button" onClick={confirmTopic} disabled={updatingId === topicModal.classItem?.id}>Save Done</button>
+            </div>
+          </div>
+        </div>
+      )}
       <section className={`welcome-card ${holiday ? "holiday-card" : ""}`}>
         <div>
           <span className="today-badge">TODAY</span>
@@ -696,132 +747,330 @@ function SchedulePage({ schedule }) {
 
 function HistoryPage({ userId }) {
   const [selectedDate, setSelectedDate] = useState("");
+  const [selectedSubject, setSelectedSubject] = useState("");
   const [history, setHistory] = useState([]);
-  const [holidays, setHolidays] = useState([]);
-  const [holidayClasses, setHolidayClasses] = useState([]);
+  const [holidayDates, setHolidayDates] = useState(new Set());
   const [loading, setLoading] = useState(true);
+  const [historyTab, setHistoryTab] = useState("classes");
 
-  async function loadHistory(date = "") {
+  async function loadHistory(date = "", subject = selectedSubject) {
     setLoading(true);
     if (!userId) {
-      setHistory([]); setHolidays([]); setHolidayClasses([]); setLoading(false); return;
+      setHistory([]);
+      setHolidayDates(new Set());
+      setLoading(false);
+      return;
     }
 
-    let historyQuery = supabase.from("class_history").select("*").eq("user_id", userId).order("class_date", { ascending: false }).order("start_time", { ascending: true });
-    let holidayQuery = supabase.from("holidays").select("*").eq("user_id", userId).order("start_date", { ascending: false });
+    const todayDate = getTodayDate();
+    let historyQuery = supabase
+      .from("class_history")
+      .select("*")
+      .eq("user_id", userId)
+      .order("class_date", { ascending: false })
+      .order("start_time", { ascending: true });
 
-    if (date) {
-      historyQuery = historyQuery.eq("class_date", date);
-      holidayQuery = holidayQuery.lte("start_date", date).gte("end_date", date);
-    }
+    if (date) historyQuery = historyQuery.eq("class_date", date);
+    if (subject.trim()) historyQuery = historyQuery.ilike("subject", `%${subject.trim()}%`);
+
+    // Holidays are used only to hide holiday dates from normal Class History.
+    // Their actual records are shown separately on the Holiday List page.
+    const holidayQuery = supabase
+      .from("holidays")
+      .select("start_date,end_date")
+      .eq("user_id", userId)
+      .lte("start_date", todayDate);
 
     const [historyResult, holidayResult] = await Promise.all([historyQuery, holidayQuery]);
-    if (historyResult.error) { console.error("History load error:", historyResult.error); alert("Failed to load history."); setLoading(false); return; }
-    if (holidayResult.error) { console.error("Holiday history load error:", holidayResult.error); alert(`Failed to load holiday history: ${holidayResult.error.message}`); setLoading(false); return; }
 
-    const loadedHolidays = holidayResult.data || [];
-    const holidayIds = loadedHolidays.map((item) => item.id);
-    let holidayClassData = [];
-
-    if (holidayIds.length > 0) {
-      let holidayClassQuery = supabase.from("holiday_class_history").select("*").eq("user_id", userId).in("holiday_id", holidayIds).order("class_date", { ascending: true }).order("start_time", { ascending: true });
-      if (date) holidayClassQuery = holidayClassQuery.eq("class_date", date);
-      const { data, error } = await holidayClassQuery;
-      if (error) { console.error("Holiday class history load error:", error); alert(`Failed to load holiday classes: ${error.message}`); setLoading(false); return; }
-      holidayClassData = data || [];
+    if (historyResult.error) {
+      console.error("History load error:", historyResult.error);
+      alert("Failed to load history.");
+      setLoading(false);
+      return;
     }
 
+    if (holidayResult.error) {
+      console.error("Holiday date load error:", holidayResult.error);
+      alert(`Failed to load holiday dates: ${holidayResult.error.message}`);
+      setLoading(false);
+      return;
+    }
+
+    const dates = new Set();
+    (holidayResult.data || []).forEach((holiday) => {
+      let current = holiday.start_date;
+      while (current <= holiday.end_date && current <= todayDate) {
+        dates.add(current);
+        const next = parseDateOnly(current);
+        next.setUTCDate(next.getUTCDate() + 1);
+        current = next.toISOString().slice(0, 10);
+      }
+    });
+
     setHistory(historyResult.data || []);
-    setHolidays(loadedHolidays);
-    setHolidayClasses(holidayClassData);
+    setHolidayDates(dates);
     setLoading(false);
   }
 
   useEffect(() => { loadHistory(); }, [userId]);
 
-  function handleSearch() { loadHistory(selectedDate); }
-  function clearSearch() { setSelectedDate(""); loadHistory(); }
-
-  const holidayDates = new Set();
-  holidays.forEach((holiday) => {
-    let current = holiday.start_date;
-    while (current <= holiday.end_date) {
-      holidayDates.add(current);
-      const next = parseDateOnly(current);
-      next.setUTCDate(next.getUTCDate() + 1);
-      current = next.toISOString().slice(0, 10);
-    }
-  });
+  function handleSearch() { loadHistory(selectedDate, selectedSubject); }
+  function clearSearch() {
+    setSelectedDate("");
+    setSelectedSubject("");
+    loadHistory("", "");
+  }
 
   const visibleHistory = history.filter((item) => !holidayDates.has(item.class_date));
-  const groupedHistory = visibleHistory.reduce((groups, item) => { if (!groups[item.class_date]) groups[item.class_date] = []; groups[item.class_date].push(item); return groups; }, {});
+  const normalizedSubjectSearch = selectedSubject.trim().toLowerCase();
+  const displayedHistory = normalizedSubjectSearch
+    ? visibleHistory.filter((item) => (item.subject || "").toLowerCase().includes(normalizedSubjectSearch))
+    : visibleHistory;
+
+  const groupedHistory = displayedHistory.reduce((groups, item) => {
+    if (!groups[item.class_date]) groups[item.class_date] = [];
+    groups[item.class_date].push(item);
+    return groups;
+  }, {});
 
   function formatDate(dateString) {
-    return parseDateOnly(dateString).toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+    return parseDateOnly(dateString).toLocaleDateString("en-IN", {
+      weekday: "long",
+      day: "numeric",
+      month: "long",
+      year: "numeric",
+      timeZone: "UTC",
+    });
   }
 
   return (
     <>
+      <div className="history-tab-switcher" role="tablist" aria-label="History type">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={historyTab === "classes"}
+          className={`history-tab-button ${historyTab === "classes" ? "active" : ""}`}
+          onClick={() => setHistoryTab("classes")}
+        >
+          Class History
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={historyTab === "holidays"}
+          className={`history-tab-button ${historyTab === "holidays" ? "active" : ""}`}
+          onClick={() => setHistoryTab("holidays")}
+        >
+          Holiday History
+        </button>
+      </div>
+
+      {historyTab === "holidays" ? (
+        <HolidayHistoryPanel userId={userId} />
+      ) : (
+        <>
       <section className="search-card">
-        <div><h2>Search History</h2><p>Find classes or holidays recorded for a particular date.</p></div>
-        <div className="search-area"><input type="date" value={selectedDate} onChange={(e) => setSelectedDate(e.target.value)} /><button onClick={handleSearch}>Search</button>{selectedDate && <button onClick={clearSearch}>Clear</button>}</div>
+        <div>
+          <h2>Search History</h2>
+          <p>Search by date or subject to see your class record and progress.</p>
+        </div>
+        <div className="search-area history-search-area">
+          <input type="date" value={selectedDate} onChange={(e) => setSelectedDate(e.target.value)} />
+          <input
+            type="text"
+            list="history-subject-options"
+            placeholder="Search subject..."
+            value={selectedSubject}
+            onChange={(e) => setSelectedSubject(e.target.value)}
+          />
+          <datalist id="history-subject-options">
+            {SUBJECT_OPTIONS.map((subject) => <option key={subject} value={subject} />)}
+          </datalist>
+          <button onClick={handleSearch}>Search</button>
+          {(selectedDate || selectedSubject) && <button onClick={clearSearch}>Clear</button>}
+        </div>
       </section>
 
       {loading ? (
         <div className="empty-state"><h3>Loading history...</h3><p>Fetching records from database.</p></div>
-      ) : visibleHistory.length === 0 && holidays.length === 0 ? (
-        <section className="history-empty"><div className="history-icon">◷</div><h2>No history found</h2><p>No classes or holidays have been recorded yet.</p></section>
+      ) : displayedHistory.length === 0 ? (
+        <section className="history-empty">
+          <div className="history-icon">◷</div>
+          <h2>No class history found</h2>
+          <p>No normal class records match your search.</p>
+        </section>
       ) : (
         <>
-          {holidays.length > 0 && (
-            <section className="holiday-history-section">
-              <div className="history-section-title"><div><h2>Holiday History</h2><p>Holiday dates and the classes covered by each holiday.</p></div><span>{holidays.length}</span></div>
-              <div className="holiday-history-list">
-                {holidays.map((holiday) => {
-                  const coveredClasses = holidayClasses.filter((item) => item.holiday_id === holiday.id);
-                  return (
-                    <div className="holiday-history-card holiday-history-card-large" key={holiday.id}>
-                      <div className="holiday-history-top"><div className="holiday-history-icon">H</div><div><strong>{holiday.holiday_name || "Holiday"}</strong><small>{formatHolidayRange(holiday)} • {holiday.days_count} day{holiday.days_count === 1 ? "" : "s"}</small></div><span>Holiday</span></div>
-                      <div className="holiday-class-history">
-                        <h3>Classes covered by this holiday</h3>
-                        {coveredClasses.length === 0 ? <p>No classes were scheduled during this holiday.</p> : (
-                          <div className="holiday-class-history-list">
-                            {coveredClasses.map((item) => (
-                              <div className="holiday-class-history-row" key={item.id}>
-                                <strong>{formatDateOnly(item.class_date)}</strong><span>{formatTime(item.start_time)}{item.end_time ? ` - ${formatTime(item.end_time)}` : ""}</span><b>{item.subject}</b><small>{item.class_type || "Other"} • {formatRoom(item.room)}</small>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
+          {selectedSubject.trim() && (
+            <section className="subject-summary-card">
+              {(() => {
+                const subjectRecords = displayedHistory;
+                const total = subjectRecords.length;
+                const done = subjectRecords.filter((item) => item.status === "Done").length;
+                const cancelled = subjectRecords.filter((item) => item.status === "Cancelled").length;
+                const skip = subjectRecords.filter((item) => item.status === "Skip").length;
+                const upcoming = subjectRecords.filter((item) => item.status === "Upcoming").length;
+                return (
+                  <>
+                    <div className="subject-summary-heading">
+                      <div><span>SUBJECT SUMMARY</span><h2>{selectedSubject}</h2></div>
+                      <strong>{total}</strong>
                     </div>
-                  );
-                })}
-              </div>
+                    <div className="subject-summary-grid">
+                      <div><strong>{total}</strong><span>Total classes</span></div>
+                      <div><strong>{done}</strong><span>Done</span></div>
+                      <div><strong>{cancelled}</strong><span>Cancelled</span></div>
+                      <div><strong>{skip}</strong><span>Skip</span></div>
+                      {upcoming > 0 && <div><strong>{upcoming}</strong><span>Upcoming</span></div>}
+                    </div>
+                  </>
+                );
+              })()}
             </section>
           )}
 
-          {visibleHistory.length > 0 && (
-            <div className="history-groups">
-              {Object.entries(groupedHistory).map(([date, classes]) => (
-                <section className="history-day" key={date}>
-                  <div className="history-day-header"><h2>{formatDate(date)}</h2><p>{classes.length} classes</p></div>
-                  <div className="class-list">
-                    {classes.map((item) => (
-                      <div className="class-card" key={item.id}>
-                        <div className="class-time">{formatTime(item.start_time)}{item.end_time && <small>{formatTime(item.end_time)}</small>}</div>
-                        <div className="class-info"><h3>{item.subject}</h3><span>{item.class_type || "Other"}</span><div className="class-meta"><span>{formatRoom(item.room)}</span>{item.teacher && <span>{item.teacher}</span>}</div></div>
-                        <span className={`class-status ${getStatusClass(item.status)}`}>{item.status}</span>
+          <div className="history-groups">
+            {Object.entries(groupedHistory).map(([date, classes]) => (
+              <section className="history-day" key={date}>
+                <div className="history-day-header">
+                  <h2>{formatDate(date)}</h2>
+                  <p>{classes.length} class{classes.length === 1 ? "" : "es"}</p>
+                </div>
+                <div className="class-list">
+                  {classes.map((item) => (
+                    <div className="class-card" key={item.id}>
+                      <div className="class-time">
+                        {formatTime(item.start_time)}
+                        {item.end_time && <small>{formatTime(item.end_time)}</small>}
                       </div>
-                    ))}
-                  </div>
-                </section>
-              ))}
-            </div>
-          )}
+                      <div className="class-info">
+                        <h3>{item.subject}</h3>
+                        <span>{item.class_type || "Other"}</span>
+                        <div className="class-meta">
+                          <span>{formatRoom(item.room)}</span>
+                          {item.teacher && <span>{item.teacher}</span>}
+                        </div>
+                        {item.topic_taught && <div className="topic-history"><strong>Topic:</strong> {item.topic_taught}</div>}
+                      </div>
+                      <span className={`class-status ${getStatusClass(item.status)}`}>{item.status}</span>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            ))}
+          </div>
+        </>
+      )}
         </>
       )}
     </>
+  );
+}
+
+function HolidayHistoryPanel({ userId }) {
+  const [holidayHistory, setHolidayHistory] = useState([]);
+  const [holidayClasses, setHolidayClasses] = useState([]);
+  const [loading, setLoading] = useState(true);
+
+  async function loadHolidayHistory() {
+    if (!userId) {
+      setHolidayHistory([]);
+      setHolidayClasses([]);
+      setLoading(false);
+      return;
+    }
+
+    setLoading(true);
+    const todayDate = getTodayDate();
+
+    const { data: historyData, error: historyError } = await supabase
+      .from("holidays")
+      .select("*")
+      .eq("user_id", userId)
+      .lte("start_date", todayDate)
+      .order("start_date", { ascending: false });
+
+    if (historyError) {
+      console.error("Holiday history load error:", historyError);
+      setHolidayHistory([]);
+      setHolidayClasses([]);
+      setLoading(false);
+      return;
+    }
+
+    const loadedHistory = historyData || [];
+    const holidayIds = loadedHistory.map((item) => item.id);
+    let classData = [];
+
+    if (holidayIds.length > 0) {
+      const { data, error } = await supabase
+        .from("holiday_class_history")
+        .select("*")
+        .eq("user_id", userId)
+        .in("holiday_id", holidayIds)
+        .lte("class_date", todayDate)
+        .order("class_date", { ascending: false })
+        .order("start_time", { ascending: true });
+
+      if (error) {
+        console.error("Holiday class history load error:", error);
+      } else {
+        classData = data || [];
+      }
+    }
+
+    setHolidayHistory(loadedHistory);
+    setHolidayClasses(classData);
+    setLoading(false);
+  }
+
+  useEffect(() => { loadHolidayHistory(); }, [userId]);
+
+  return (
+    <section className="holiday-list-card history-holiday-panel">
+      <div className="history-section-title">
+        <div><h2>Holiday History</h2><p>Only holidays whose actual dates have arrived are shown here.</p></div>
+        <span>{holidayHistory.length}</span>
+      </div>
+
+      {loading ? (
+        <div className="empty-state"><h3>Loading holiday history...</h3><p>Fetching completed holiday records.</p></div>
+      ) : holidayHistory.length === 0 ? (
+        <div className="empty-state"><h3>No holiday history yet</h3><p>Holiday classes will appear here when their holiday date arrives.</p></div>
+      ) : (
+        <div className="holiday-history-list">
+          {holidayHistory.map((holiday) => {
+            const coveredClasses = holidayClasses.filter((item) => item.holiday_id === holiday.id);
+            return (
+              <div className="holiday-history-card holiday-history-card-large" key={holiday.id}>
+                <div className="holiday-history-top">
+                  <div className="holiday-history-icon">H</div>
+                  <div><strong>{holiday.holiday_name || "Holiday"}</strong><small>{formatHolidayRange(holiday)} • {holiday.days_count} day{holiday.days_count === 1 ? "" : "s"}</small></div>
+                  <span>Holiday</span>
+                </div>
+                <div className="holiday-class-history">
+                  <h3>Classes covered by this holiday</h3>
+                  {coveredClasses.length === 0 ? <p>No classes were scheduled during this holiday.</p> : (
+                    <div className="holiday-class-history-list">
+                      {coveredClasses.map((item) => (
+                        <div className="holiday-class-history-row" key={item.id}>
+                          <strong>{formatDateOnly(item.class_date)}</strong>
+                          <span>{formatTime(item.start_time)}{item.end_time ? ` - ${formatTime(item.end_time)}` : ""}</span>
+                          <b>{item.subject}</b>
+                          <small>{item.class_type || "Other"} • {formatRoom(item.room)}</small>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -830,16 +1079,85 @@ function HolidayPage({ userId }) {
   const [startDate, setStartDate] = useState(getTodayDate());
   const [endDate, setEndDate] = useState(getTodayDate());
   const [holidays, setHolidays] = useState([]);
+  const [holidayHistory, setHolidayHistory] = useState([]);
+  const [holidayClasses, setHolidayClasses] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [historyLoading, setHistoryLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
   async function loadHolidays() {
-    if (!userId) { setHolidays([]); setLoading(false); return; }
+    if (!userId) {
+      setHolidays([]);
+      setHolidayHistory([]);
+      setHolidayClasses([]);
+      setLoading(false);
+      setHistoryLoading(false);
+      return;
+    }
+
     setLoading(true);
+    setHistoryLoading(true);
     const todayDate = getTodayDate();
-    const { data, error } = await supabase.from("holidays").select("*").eq("user_id", userId).gte("end_date", todayDate).order("start_date", { ascending: true });
-    if (error) { console.error("Holiday list load error:", error); alert(`Failed to load holidays: ${error.message}`); setHolidays([]); } else setHolidays(data || []);
+
+    const [listResult, historyResult] = await Promise.all([
+      supabase
+        .from("holidays")
+        .select("*")
+        .eq("user_id", userId)
+        .gte("end_date", todayDate)
+        .order("start_date", { ascending: true }),
+      supabase
+        .from("holidays")
+        .select("*")
+        .eq("user_id", userId)
+        .lte("start_date", todayDate)
+        .order("start_date", { ascending: false }),
+    ]);
+
+    if (listResult.error) {
+      console.error("Holiday list load error:", listResult.error);
+      alert(`Failed to load holidays: ${listResult.error.message}`);
+      setHolidays([]);
+    } else {
+      setHolidays(listResult.data || []);
+    }
     setLoading(false);
+
+    if (historyResult.error) {
+      console.error("Holiday history load error:", historyResult.error);
+      alert(`Failed to load holiday history: ${historyResult.error.message}`);
+      setHolidayHistory([]);
+      setHolidayClasses([]);
+      setHistoryLoading(false);
+      return;
+    }
+
+    const loadedHistory = historyResult.data || [];
+    const holidayIds = loadedHistory.map((item) => item.id);
+    let classData = [];
+
+    if (holidayIds.length > 0) {
+      const { data, error } = await supabase
+        .from("holiday_class_history")
+        .select("*")
+        .eq("user_id", userId)
+        .in("holiday_id", holidayIds)
+        .lte("class_date", todayDate)
+        .order("class_date", { ascending: false })
+        .order("start_time", { ascending: true });
+
+      if (error) {
+        console.error("Holiday class history load error:", error);
+        alert(`Failed to load holiday classes: ${error.message}`);
+        setHolidayClasses([]);
+      } else {
+        classData = data || [];
+      }
+    }
+
+    setHolidayHistory(loadedHistory);
+    setHolidayClasses(classData);
+    setHistoryLoading(false);
   }
 
   useEffect(() => { loadHolidays(); }, [userId]);
@@ -852,7 +1170,11 @@ function HolidayPage({ userId }) {
     if (!holidayName.trim()) { alert("Please enter the holiday name."); return; }
     if (!startDate || !endDate || dateError) { alert("Please select a valid start and end date."); return; }
     setSaving(true);
-    const { data, error } = await supabase.rpc("create_holiday", { p_name: holidayName.trim(), p_start_date: startDate, p_end_date: endDate });
+    const { data, error } = await supabase.rpc("create_holiday", {
+      p_name: holidayName.trim(),
+      p_start_date: startDate,
+      p_end_date: endDate,
+    });
     setSaving(false);
     if (error) {
       console.error("Create holiday error:", error);
@@ -873,9 +1195,12 @@ function HolidayPage({ userId }) {
 
   return (
     <>
-      <section className="holiday-page-header"><div><h2>Holiday List</h2><p>Add college holidays once instead of marking every day separately.</p></div></section>
+      <section className="holiday-page-header">
+        <div><h2>Holiday List</h2><p>Add college holidays once instead of marking every day separately.</p></div>
+      </section>
+
       <section className="holiday-form-card">
-        <div className="form-title-row"><div><h2>Add Holiday</h2><p>Classes inside this date range will automatically appear in Holiday History.</p></div></div>
+        <div className="form-title-row"><div><h2>Add Holiday</h2><p>Classes are added to Holiday History only when their actual holiday date arrives.</p></div></div>
         <form onSubmit={addHoliday}>
           <div className="holiday-form-grid">
             <div className="form-group holiday-name-field"><label>Holiday Name</label><input type="text" placeholder="e.g. Durga Puja Holiday" value={holidayName} onChange={(e) => setHolidayName(e.target.value)} required /></div>
@@ -905,6 +1230,8 @@ function HolidayPage({ userId }) {
           </div>
         )}
       </section>
+
+
     </>
   );
 }
