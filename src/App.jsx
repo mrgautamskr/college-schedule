@@ -96,6 +96,12 @@ function formatRoom(room) {
   return room?.trim() ? `Room ${room.trim()}` : "Room not set";
 }
 
+function displayStatus(status) {
+  if (status === "Done") return "Attended";
+  if (status === "Skip") return "Missed";
+  return status;
+}
+
 function getStatusClass(status) {
   return status.toLowerCase().replace(/\s+/g, "-");
 }
@@ -103,334 +109,369 @@ function getStatusClass(status) {
 function App() {
   const [session, setSession] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
-  const [page, setPage] = useState("today");
-  const [menuOpen, setMenuOpen] = useState(false);
+  const [page, setPage] = useState("home");
   const [schedule, setSchedule] = useState([]);
   const [loading, setLoading] = useState(true);
   const [scheduleError, setScheduleError] = useState("");
-
-  const userId = session?.user?.id;
-  const today = getToday();
   const [notificationPermission, setNotificationPermission] = useState(
     typeof Notification === "undefined" ? "unsupported" : Notification.permission
   );
   const [todayHoliday, setTodayHoliday] = useState(null);
+  const [todayExam, setTodayExam] = useState(null);
+  const userId = session?.user?.id;
 
   async function enableNotifications() {
-    if (typeof Notification === "undefined") {
-      alert("This browser does not support notifications.");
-      return;
-    }
-
+    if (typeof Notification === "undefined") return alert("This browser does not support notifications.");
     const permission = await Notification.requestPermission();
     setNotificationPermission(permission);
-
-    if (permission !== "granted") {
-      alert("Notifications are blocked. Please allow notifications for this site in your browser settings.");
-    }
+    if (permission !== "granted") alert("Notifications are blocked. Please allow notifications for this site.");
   }
 
   useEffect(() => {
-    if (!userId) {
-      setTodayHoliday(null);
-      return;
-    }
-
     let mounted = true;
-    const todayDate = getTodayDate();
-
-    async function loadTodayHoliday() {
-      const { data, error } = await supabase
-        .from("holidays")
-        .select("*")
-        .eq("user_id", userId)
-        .lte("start_date", todayDate)
-        .gte("end_date", todayDate)
-        .maybeSingle();
-
-      if (error) {
-        console.error("Holiday check error:", error);
-        return;
-      }
-
-      if (mounted) setTodayHoliday(data || null);
-    }
-
-    loadTodayHoliday();
-    const interval = window.setInterval(loadTodayHoliday, 60000);
-
-    return () => {
-      mounted = false;
-      window.clearInterval(interval);
-    };
-  }, [userId]);
-
-  useEffect(() => {
-    if (!userId || typeof Notification === "undefined") return;
-
-    function checkClassReminders() {
-      if (Notification.permission !== "granted" || todayHoliday) return;
-
-      const todayDate = getTodayDate();
-      const now = Date.now();
-
-      schedule.forEach((item) => {
-        if (!item.start_time) return;
-
-        const classStart = new Date(
-          `${todayDate}T${formatTime(item.start_time)}:00+05:30`
-        ).getTime();
-        const reminderTime = classStart - 5 * 60 * 1000;
-        const reminderKey = `college_schedule_reminder_${todayDate}_${item.id}`;
-
-        if (now >= reminderTime && now < classStart && !localStorage.getItem(reminderKey)) {
-          const roomText = item.room?.trim() ? ` in Room ${item.room.trim()}` : "";
-          const timeText = formatTime(item.start_time);
-
-          new Notification("Class Reminder", {
-            body: `${item.subject} at ${timeText}${roomText}. Your class starts in 5 minutes.`,
-            tag: reminderKey,
-          });
-
-          localStorage.setItem(reminderKey, "1");
-        }
-      });
-    }
-
-    checkClassReminders();
-    const interval = window.setInterval(checkClassReminders, 15000);
-    return () => window.clearInterval(interval);
-  }, [userId, schedule, todayHoliday]);
-
-  useEffect(() => {
-    let mounted = true;
-
     async function getSession() {
-      const {
-        data: { session: currentSession },
-      } = await supabase.auth.getSession();
-
+      const { data: { session: currentSession } } = await supabase.auth.getSession();
       if (!mounted) return;
       setSession(currentSession);
       setAuthLoading(false);
     }
-
     getSession();
-
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, currentSession) => {
-      setSession(currentSession);
-    });
-
-    return () => {
-      mounted = false;
-      subscription.unsubscribe();
-    };
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, currentSession) => setSession(currentSession));
+    return () => { mounted = false; subscription.unsubscribe(); };
   }, []);
 
   useEffect(() => {
     async function loadSchedule() {
-      if (!userId) {
-        setSchedule([]);
-        setLoading(false);
-        return;
-      }
-
-      setLoading(true);
-      setScheduleError("");
-
-      const { data, error } = await supabase
-        .from("weekly_schedule")
-        .select("*")
-        .eq("user_id", userId)
-        .order("start_time", { ascending: true });
-
-      if (error) {
-        console.error("Schedule load error:", error);
-        setScheduleError("Failed to load your schedule.");
-        setSchedule([]);
-      } else {
-        setSchedule(data || []);
-      }
-
+      if (!userId) { setSchedule([]); setLoading(false); return; }
+      setLoading(true); setScheduleError("");
+      const { data, error } = await supabase.from("weekly_schedule").select("*").eq("user_id", userId).order("start_time", { ascending: true });
+      if (error) { console.error(error); setScheduleError("Failed to load your schedule."); setSchedule([]); }
+      else setSchedule(data || []);
       setLoading(false);
     }
-
     loadSchedule();
   }, [userId]);
 
-  function navigate(nextPage) {
-    setPage(nextPage);
-    setMenuOpen(false);
-  }
+  useEffect(() => {
+    if (!userId) return;
+    let mounted = true;
+    async function loadDayFlags() {
+      const todayDate = getTodayDate();
+      const [{ data: holiday }, { data: exam }] = await Promise.all([
+        supabase.from("holidays").select("*").eq("user_id", userId).lte("start_date", todayDate).gte("end_date", todayDate).maybeSingle(),
+        supabase.from("exams").select("*").eq("user_id", userId).eq("exam_date", todayDate).order("exam_time", { ascending: true }).limit(1).maybeSingle(),
+      ]);
+      if (mounted) { setTodayHoliday(holiday || null); setTodayExam(exam || null); }
+    }
+    loadDayFlags();
+    const interval = setInterval(loadDayFlags, 60000);
+    return () => { mounted = false; clearInterval(interval); };
+  }, [userId]);
+
+  useEffect(() => {
+    if (!userId || typeof Notification === "undefined") return;
+    function checkClassReminders() {
+      if (Notification.permission !== "granted" || todayHoliday || todayExam) return;
+      const todayDate = getTodayDate();
+      const now = Date.now();
+      schedule.forEach((item) => {
+        if (!item.start_time) return;
+        const classStart = new Date(`${todayDate}T${formatTime(item.start_time)}:00+05:30`).getTime();
+        const reminderTime = classStart - 5 * 60 * 1000;
+        const reminderKey = `college_schedule_reminder_${todayDate}_${item.id}`;
+        if (now >= reminderTime && now < classStart && !localStorage.getItem(reminderKey)) {
+          const roomText = item.room?.trim() ? ` in Room ${item.room.trim()}` : "";
+          new Notification("Class Reminder", { body: `${item.subject} at ${formatTime(item.start_time)}${roomText}. Your class starts in 5 minutes.`, tag: reminderKey });
+          localStorage.setItem(reminderKey, "1");
+        }
+      });
+    }
+    checkClassReminders();
+    const interval = setInterval(checkClassReminders, 15000);
+    return () => clearInterval(interval);
+  }, [userId, schedule, todayHoliday, todayExam]);
+
+  function navigate(nextPage) { setPage(nextPage); window.scrollTo({ top: 0, behavior: "smooth" }); }
+  function isManagePage() { return page === "manage" || page.startsWith("manage-"); }
+  function isHistoryPage() { return page === "history"; }
+  function isSchedulePage() { return page === "schedules"; }
 
   async function logout() {
     const { error } = await supabase.auth.signOut();
-
-    if (error) {
-      console.error("Logout error:", error);
-      alert("Failed to logout.");
-    } else {
-      setMenuOpen(false);
-    }
+    if (error) alert("Failed to logout.");
   }
 
-  if (authLoading) {
-    return <div className="screen-message">Loading...</div>;
-  }
-
-  if (!session) {
-    return <AuthPage />;
-  }
+  if (authLoading) return <div className="screen-message">Loading...</div>;
+  if (!session) return <AuthPage />;
 
   return (
-    <div className="app">
-      <button
-        className="menu-button"
-        aria-label="Open menu"
-        aria-expanded={menuOpen}
-        onClick={() => setMenuOpen((open) => !open)}
-      >
-        <span></span>
-        <span></span>
-        <span></span>
-      </button>
+    <div className="app redesigned-app">
+      <main className="main redesigned-main">
+        {scheduleError && <div className="error-banner">{scheduleError}</div>}
 
-      {menuOpen && (
-        <button
-          className="menu-backdrop"
-          aria-label="Close menu"
-          onClick={() => setMenuOpen(false)}
-        />
-      )}
-
-      <aside className={`sidebar ${menuOpen ? "sidebar-open" : ""}`}>
-        <div className="logo">
-          <div className="logo-icon">CS</div>
-          <div>
-            <h2>College</h2>
-            <span>Schedule</span>
-          </div>
-        </div>
-
-        <nav>
-          <button
-            className={`nav-item ${page === "today" ? "active" : ""}`}
-            onClick={() => navigate("today")}
-          >
-            <span>⌂</span>
-            <b>Today</b>
-          </button>
-
-          <button
-            className={`nav-item ${page === "schedule" ? "active" : ""}`}
-            onClick={() => navigate("schedule")}
-          >
-            <span>▦</span>
-            <b>All Schedules</b>
-          </button>
-
-          <button
-            className={`nav-item ${page === "history" ? "active" : ""}`}
-            onClick={() => navigate("history")}
-          >
-            <span>◷</span>
-            <b>History</b>
-          </button>
-
-          <button
-            className={`nav-item ${page === "holidays" ? "active" : ""}`}
-            onClick={() => navigate("holidays")}
-          >
-            <span>H</span>
-            <b>Holiday List</b>
-          </button>
-
-          <button
-            className={`nav-item ${page === "manage" ? "active" : ""}`}
-            onClick={() => navigate("manage")}
-          >
-            <span>⚙</span>
-            <b>Manage Schedule</b>
-          </button>
-        </nav>
-
-        <div className="sidebar-bottom">
-          <div className="database-status">
-            <span className="status-dot"></span>
-            <div>
-              <strong>Database</strong>
-              <small>Connected</small>
-            </div>
-          </div>
-
-          <button className="logout-button" onClick={logout}>
-            Logout
-          </button>
-        </div>
-      </aside>
-
-      <main className="main">
-        <header className="topbar">
-          <div className="topbar-title">
-            <p className="top-label">COLLEGE SCHEDULE</p>
-            <h1>
-              {page === "today" && "Today's Classes"}
-              {page === "schedule" && "All Schedules"}
-              {page === "history" && "Class History"}
-              {page === "holidays" && "Holiday List"}
-              {page === "manage" && "Manage Schedule"}
-            </h1>
-          </div>
-
-          <div className="date-box">
-            <span className="calendar-icon">▣</span>
-            <div>
-              <strong>{getFormattedDate()}</strong>
-              <small>{today}</small>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            className="notification-button"
-            onClick={enableNotifications}
-            disabled={notificationPermission === "granted" || notificationPermission === "unsupported"}
-          >
-            {notificationPermission === "granted" ? "Reminders On" : "Enable Reminders"}
-          </button>
-        </header>
-
-        {scheduleError && (
-          <div className="error-banner">{scheduleError}</div>
-        )}
-
-        {page === "today" && (
-          <TodayPage
-            today={today}
-            schedule={schedule}
-            loading={loading}
-            userId={userId}
-          />
-        )}
-
-        {page === "schedule" && <SchedulePage schedule={schedule} />}
-
+        {page === "home" && <HomePage userId={userId} schedule={schedule} loading={loading} onNavigate={navigate} userName={session.user.user_metadata?.display_name || session.user.user_metadata?.full_name || "Student"} onEnableNotifications={enableNotifications} />}
+        {page === "manage" && <ManageHub onNavigate={navigate} />}
+        {page === "manage-classes" && <PageShell title="Manage Classes" back={() => navigate("manage")}><ManagePage schedule={schedule} userId={userId} onScheduleChange={setSchedule} /></PageShell>}
+        {page === "manage-exams" && <PageShell title="Manage Exams" back={() => navigate("manage")}><StudyPage userId={userId} /></PageShell>}
+        {page === "manage-holidays" && <PageShell title="Manage Holidays" back={() => navigate("manage")}><HolidayPage userId={userId} /></PageShell>}
+        {page === "manage-tasks" && <PageShell title="Manage Tasks" back={() => navigate("manage")}><TaskPage userId={userId} /></PageShell>}
         {page === "history" && <HistoryPage userId={userId} />}
-
-        {page === "holidays" && <HolidayPage userId={userId} />}
-
-        {page === "manage" && (
-          <ManagePage
-            schedule={schedule}
-            userId={userId}
-            onScheduleChange={setSchedule}
-          />
-        )}
+        {page === "schedules" && <AllSchedulesPage userId={userId} schedule={schedule} />}
+        {page === "profile" && <ProfilePage session={session} onLogout={logout} />}
       </main>
+
+      <nav className="bottom-nav" aria-label="Main navigation">
+        <button className={`bottom-nav-item ${page === "home" ? "active" : ""}`} onClick={() => navigate("home")} aria-label="Home" title="Home"><span className="nav-icon home-icon">⌂</span></button>
+        <button className={`bottom-nav-item ${isManagePage() ? "active" : ""}`} onClick={() => navigate("manage")} aria-label="Manage" title="Manage"><span className="nav-icon plus-icon">＋</span></button>
+        <button className={`bottom-nav-item ${isHistoryPage() ? "active" : ""}`} onClick={() => navigate("history")} aria-label="History" title="History"><span className="nav-icon">◷</span></button>
+        <button className={`bottom-nav-item ${isSchedulePage() ? "active" : ""}`} onClick={() => navigate("schedules")} aria-label="All schedules" title="All schedules"><span className="nav-icon">▦</span></button>
+        <button className={`bottom-nav-item ${page === "profile" ? "active" : ""}`} onClick={() => navigate("profile")} aria-label="Profile" title="Profile"><span className="nav-icon">◉</span></button>
+      </nav>
     </div>
   );
+}
+
+function PageShell({ title, back, children }) {
+  return <>
+    <header className="mobile-page-header"><button type="button" onClick={back} className="back-button">‹</button><div><span>COLLEGE ORGANIZER</span><h1>{title}</h1></div></header>
+    {children}
+  </>;
+}
+
+function HomePage({ userId, schedule, loading, onNavigate, userName, onEnableNotifications }) {
+  const [selectedDate, setSelectedDate] = useState(getTodayDate());
+  const [tasks, setTasks] = useState([]);
+  const [selectedHoliday, setSelectedHoliday] = useState(null);
+  const [selectedExam, setSelectedExam] = useState(null);
+  const todayDate = getTodayDate();
+  const selected = parseDateOnly(selectedDate);
+  const selectedDay = selected.toLocaleDateString("en-US", { weekday: "long", timeZone: "UTC" });
+  const greetingHour = Number(new Intl.DateTimeFormat("en-US", { hour: "numeric", hour12: false, timeZone: INDIA_TZ }).format(new Date()));
+  const greeting = greetingHour < 12 ? "Good Morning" : greetingHour < 17 ? "Good Afternoon" : "Good Evening";
+  
+  const weekDates = useMemo(() => {
+    const base = parseDateOnly(todayDate);
+    const dayIndex = (base.getUTCDay() + 6) % 7;
+    base.setUTCDate(base.getUTCDate() - dayIndex);
+    return Array.from({ length: 7 }, (_, i) => {
+      const d = new Date(base); d.setUTCDate(base.getUTCDate() + i);
+      return d.toISOString().slice(0, 10);
+    });
+  }, [todayDate]);
+
+  useEffect(() => {
+    async function loadTasks() {
+      if (!userId) return setTasks([]);
+      const { data, error } = await supabase.from("tasks").select("*").eq("user_id", userId).eq("task_date", selectedDate).order("task_time", { ascending: true });
+      if (!error) setTasks(data || []); else setTasks([]);
+    }
+    loadTasks();
+  }, [userId, selectedDate]);
+
+  useEffect(() => {
+    async function loadDayType() {
+      if (!userId) return;
+      const [{ data: holiday }, { data: exam }] = await Promise.all([
+        supabase.from("holidays").select("*").eq("user_id", userId).lte("start_date", selectedDate).gte("end_date", selectedDate).maybeSingle(),
+        supabase.from("exams").select("*").eq("user_id", userId).eq("exam_date", selectedDate).order("exam_time", { ascending: true }).limit(1).maybeSingle(),
+      ]);
+      setSelectedHoliday(holiday || null);
+      setSelectedExam(exam || null);
+    }
+    loadDayType();
+  }, [userId, selectedDate]);
+
+  const classes = selectedHoliday || selectedExam ? [] : schedule.filter((item) => item.day_of_week === selectedDay).sort((a,b) => a.start_time.localeCompare(b.start_time));
+  const selectedIsToday = selectedDate === todayDate;
+  const selectedIsPast = selectedDate < todayDate;
+
+  return <>
+    <section className="home-top">
+      <div className="home-greeting"><div><span>{greeting}</span><h1>{userName}</h1><p>{formatDateOnly(selectedDate)} • {selectedDay}</p></div><button className="home-notify" onClick={onEnableNotifications} aria-label="Notifications">♧</button></div>
+      <div className="home-week-label">WEEKLY VIEW <button type="button" onClick={() => onNavigate("profile")}>Profile</button></div>
+      <div className="date-scroller">{weekDates.map((date) => { const d=parseDateOnly(date); const day=d.toLocaleDateString("en-US",{weekday:"short",timeZone:"UTC"}); const num=d.getUTCDate(); return <button key={date} className={`date-chip ${selectedDate===date?"active":""}`} onClick={()=>setSelectedDate(date)}><span>{day}</span><strong>{num}</strong></button>; })}</div>
+    </section>
+
+    <section className="home-section">
+      <div className="home-section-heading"><div><span>YOUR DAY</span><h2>{selectedIsToday ? "Today's Classes" : `${selectedDay}'s Classes`}</h2></div><span>{classes.length} classes</span></div>
+      {loading ? <div className="soft-empty">Loading classes...</div> : selectedHoliday ? <div className="special-day-card holiday-day"><strong>{selectedHoliday.holiday_name || "Holiday"}</strong><p>No regular classes on this holiday.</p></div> : selectedExam ? <div className="special-day-card exam-day"><strong>{selectedExam.subject} — Exam</strong><p>{formatDateOnly(selectedExam.exam_date)} • {formatTime(selectedExam.exam_time)}</p><small>No regular classes are shown on an exam day.</small></div> : classes.length===0 ? <div className="soft-empty">No classes scheduled for this day.</div> : <div className="timeline-list">{classes.map((item,index)=><div className="timeline-row" key={item.id}><div className="timeline-time"><strong>{formatTime(item.start_time)}</strong><span>{item.end_time ? formatTime(item.end_time) : ""}</span></div><div className={`timeline-dot dot-${index%4}`}></div><div className="home-class-card"><div><span className="class-type-pill">{item.class_type || "Class"}</span><h3>{item.subject}</h3><p>{formatRoom(item.room)}{item.teacher ? ` • ${item.teacher}` : ""}</p></div>{selectedIsToday && <span className="today-live">TODAY</span>}</div></div>)}</div>}
+    </section>
+
+    <section className="home-section task-section"><div className="home-section-heading"><div><span>YOUR PLANS</span><h2>{selectedIsToday ? "Today's Tasks" : "Tasks"}</h2></div><button type="button" onClick={()=>onNavigate("manage-tasks")}>+ Add</button></div>{tasks.length===0?<div className="soft-empty">No tasks for this date.</div>:<div className="home-task-list">{tasks.map(task=><div className={`home-task ${task.status === "completed" ? "completed" : ""}`} key={task.id}><span className="task-check">{task.status === "completed" ? "✓" : ""}</span><div><strong>{task.title}</strong><small>{task.task_time ? formatTime(task.task_time) : "Any time"}{task.notes ? ` • ${task.notes}` : ""}</small></div></div>)}</div>}</section>
+
+    {selectedIsPast && <div className="past-note">Past date selected. Your saved history remains in History.</div>}
+  </>;
+}
+
+function ManageHub({ onNavigate }) {
+  const actions = [
+    ["classes", "▦", "Classes", "Set your weekly timetable"],
+    ["tasks", "✓", "Tasks", "Plan assignments and daily work"],
+    ["exams", "◷", "Exams", "Add past, present or future exams"],
+    ["holidays", "H", "Holidays", "Add, edit or delete holidays"],
+  ];
+  return <>
+    <header className="page-hero"><span>ORGANIZE</span><h1>Manage everything</h1><p>Classes, tasks, exams and holidays in one place.</p></header>
+    <section className="manage-grid">{actions.map(([id,icon,title,text])=><button className="manage-card" key={id} onClick={()=>onNavigate(`manage-${id}`)}><span className="manage-card-icon">{icon}</span><div><h2>{title}</h2><p>{text}</p></div><b>›</b></button>)}</section>
+  </>;
+}
+
+function AllSchedulesPage({ userId, schedule }) {
+  const [tasks, setTasks] = useState([]); const [exams, setExams] = useState([]); const [holidays, setHolidays] = useState([]);
+  useEffect(()=>{ async function load(){ if(!userId)return; const [{data:t},{data:e},{data:h}] = await Promise.all([supabase.from("tasks").select("*").eq("user_id",userId).order("task_date",{ascending:true}),supabase.from("exams").select("*").eq("user_id",userId).order("exam_date",{ascending:true}),supabase.from("holidays").select("*").eq("user_id",userId).order("start_date",{ascending:true})]); setTasks(t||[]);setExams(e||[]);setHolidays(h||[]);} load(); },[userId]);
+  return <><header className="page-hero"><span>ALL SCHEDULES</span><h1>Everything at a glance</h1><p>Classes, tasks, exams and holidays together.</p></header><section className="schedule-summary-grid"><div className="schedule-panel"><div className="panel-title"><span>CLASSES</span><strong>{schedule.length}</strong></div>{ALL_DAYS.map(day=><div className="compact-day" key={day}><b>{day}</b>{schedule.filter(x=>x.day_of_week===day).sort((a,b)=>a.start_time.localeCompare(b.start_time)).map(x=><div key={x.id}><span>{formatTime(x.start_time)}</span><strong>{x.subject}</strong></div>)}</div>)}</div><div className="schedule-panel"><div className="panel-title"><span>UPCOMING & PLANNED</span><strong>{tasks.length+exams.length+holidays.length}</strong></div>{exams.map(x=><div className="plan-row" key={`e${x.id}`}><span>EXAM</span><div><strong>{x.subject}</strong><small>{formatDateOnly(x.exam_date)} • {formatTime(x.exam_time)}</small></div></div>)}{tasks.map(x=><div className="plan-row" key={`t${x.id}`}><span>TASK</span><div><strong>{x.title}</strong><small>{formatDateOnly(x.task_date)}{x.task_time?` • ${formatTime(x.task_time)}`:""}</small></div></div>)}{holidays.map(x=><div className="plan-row" key={`h${x.id}`}><span>HOLIDAY</span><div><strong>{x.holiday_name||"Holiday"}</strong><small>{formatHolidayRange(x)}</small></div></div>)}</div></section></>;
+}
+
+function ProfilePage({ session, onLogout }) {
+  const metadata = session.user.user_metadata || {};
+  const [name,setName] = useState(metadata.display_name || metadata.full_name || "Student");
+  const [course,setCourse] = useState(metadata.course || "");
+  const [college,setCollege] = useState(metadata.college || "");
+  const [department,setDepartment] = useState(metadata.department || "");
+  const [avatar,setAvatar] = useState(metadata.avatar_url || "");
+  const [avatarPath,setAvatarPath] = useState(metadata.avatar_path || "");
+  const [selectedFile,setSelectedFile] = useState(null);
+  const [saving,setSaving] = useState(false);
+  const [uploading,setUploading] = useState(false);
+  const [previewUrl,setPreviewUrl] = useState(metadata.avatar_url || "");
+  const fileInputRef = useRef(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadAvatar() {
+      if (!avatarPath) {
+        setPreviewUrl(avatar || "");
+        return;
+      }
+      const { data, error } = await supabase.storage.from("avatars").createSignedUrl(avatarPath, 60 * 60);
+      if (!cancelled) setPreviewUrl(!error && data?.signedUrl ? data.signedUrl : (avatar || ""));
+    }
+    loadAvatar();
+    return () => { cancelled = true; };
+  }, [avatarPath, avatar]);
+
+  useEffect(() => {
+    return () => {
+      if (selectedFile?.preview) URL.revokeObjectURL(selectedFile.preview);
+    };
+  }, [selectedFile]);
+
+  function choosePhoto(event) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      alert("Please select an image file.");
+      event.target.value = "";
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      alert("Profile photo must be 5 MB or smaller.");
+      event.target.value = "";
+      return;
+    }
+    const preview = URL.createObjectURL(file);
+    setSelectedFile({ file, preview });
+    setPreviewUrl(preview);
+  }
+
+  async function uploadPhoto() {
+    if (!selectedFile) return avatarPath;
+    setUploading(true);
+    const file = selectedFile.file;
+    const extension = (file.name.split(".").pop() || "jpg").toLowerCase().replace(/[^a-z0-9]/g, "") || "jpg";
+    const path = `${session.user.id}/avatar-${Date.now()}.${extension}`;
+    const { error: uploadError } = await supabase.storage.from("avatars").upload(path, file, {
+      upsert: false,
+      contentType: file.type,
+      cacheControl: "3600",
+    });
+    if (uploadError) {
+      setUploading(false);
+      alert(uploadError.message);
+      return null;
+    }
+    if (avatarPath) {
+      await supabase.storage.from("avatars").remove([avatarPath]);
+    }
+    setAvatarPath(path);
+    setSelectedFile(null);
+    setUploading(false);
+    return path;
+  }
+
+  async function save(e){
+    e.preventDefault();
+    setSaving(true);
+    const path = await uploadPhoto();
+    if (selectedFile && !path) {
+      setSaving(false);
+      return;
+    }
+    const nextPath = path || avatarPath || null;
+    const { error } = await supabase.auth.updateUser({data:{
+      display_name:name.trim(),
+      course:course.trim(),
+      college:college.trim(),
+      department:department.trim(),
+      avatar_path:nextPath,
+      avatar_url:nextPath ? "" : avatar.trim(),
+    }});
+    setSaving(false);
+    if(error) alert(error.message); else alert("Profile saved.");
+  }
+
+  async function removePhoto() {
+    if (!avatarPath && !avatar) return;
+    setSaving(true);
+    if (avatarPath) await supabase.storage.from("avatars").remove([avatarPath]);
+    const { error } = await supabase.auth.updateUser({ data: { avatar_path: null, avatar_url: "" } });
+    setAvatarPath("");
+    setAvatar("");
+    setPreviewUrl("");
+    setSelectedFile(null);
+    setSaving(false);
+    if (error) alert(error.message);
+  }
+
+  const displayedAvatar = selectedFile?.preview || previewUrl;
+
+  return <>
+    <header className="profile-hero">
+      <div className="avatar-large profile-avatar-wrap">
+        {displayedAvatar ? <img src={displayedAvatar} alt="Profile"/> : (name||"S").slice(0,1).toUpperCase()}
+        <button type="button" className="avatar-camera-button" onClick={()=>fileInputRef.current?.click()} aria-label="Upload profile photo" title="Upload profile photo">＋</button>
+      </div>
+      <span>PROFILE</span><h1>{name || "Student"}</h1><p>{course || "Add your course"}</p>
+    </header>
+    <form className="profile-form" onSubmit={save}>
+      <div className="photo-upload-row">
+        <div><strong>Profile photo</strong><small>Upload from your device · JPG, PNG or WebP · max 5 MB</small></div>
+        <div className="photo-upload-actions">
+          <button type="button" className="secondary-button" onClick={()=>fileInputRef.current?.click()}>{selectedFile ? "Change Photo" : "Upload Photo"}</button>
+          {(displayedAvatar || avatarPath || avatar) && <button type="button" className="danger-outline-button" onClick={removePhoto}>Remove</button>}
+        </div>
+        <input ref={fileInputRef} className="hidden-file-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" onChange={choosePhoto}/>
+      </div>
+      <label>Name<input value={name} onChange={e=>setName(e.target.value)} required/></label>
+      <label>Class / Course<input value={course} onChange={e=>setCourse(e.target.value)} placeholder="B.Sc. 1st Year"/></label>
+      <label>School / College<input value={college} onChange={e=>setCollege(e.target.value)}/></label>
+      <label>Department <small>(optional)</small><input value={department} onChange={e=>setDepartment(e.target.value)}/></label>
+      <label>Email<input value={session.user.email||""} readOnly/></label>
+      <button className="primary-button" disabled={saving || uploading}>{saving || uploading ? (uploading ? "Uploading photo..." : "Saving...") : "Save Profile"}</button>
+    </form>
+    <button className="logout-modern" onClick={onLogout}>Logout</button>
+  </>;
+}
+
+function TaskPage({ userId }) {
+  const [tasks,setTasks]=useState([]); const [title,setTitle]=useState(""); const [date,setDate]=useState(getTodayDate()); const [time,setTime]=useState(""); const [notes,setNotes]=useState(""); const [editing,setEditing]=useState(null); const [saving,setSaving]=useState(false);
+  async function load(){const {data,error}=await supabase.from("tasks").select("*").eq("user_id",userId).order("task_date",{ascending:true}).order("task_time",{ascending:true});if(!error)setTasks(data||[]);else setTasks([]);}
+  useEffect(()=>{if(userId)load();},[userId]);
+  function reset(){setTitle("");setDate(getTodayDate());setTime("");setNotes("");setEditing(null);}
+  async function save(e){e.preventDefault();if(!title.trim())return;setSaving(true);const payload={user_id:userId,title:title.trim(),task_date:date,task_time:time||null,notes:notes.trim()||null,status:"pending"};const result=editing?await supabase.from("tasks").update(payload).eq("id",editing).eq("user_id",userId).select().single():await supabase.from("tasks").insert(payload).select().single();setSaving(false);if(result.error){alert(result.error.message);return;}if(editing)setTasks(x=>x.map(t=>t.id===editing?result.data:t));else setTasks(x=>[...x,result.data]);reset();}
+  async function toggle(task){const status=task.status==="completed"?"pending":"completed";const {data,error}=await supabase.from("tasks").update({status}).eq("id",task.id).eq("user_id",userId).select().single();if(!error)setTasks(x=>x.map(t=>t.id===task.id?data:t));}
+  async function remove(task){if(!confirm(`Delete ${task.title}?`))return;const {error}=await supabase.from("tasks").delete().eq("id",task.id).eq("user_id",userId);if(!error)setTasks(x=>x.filter(t=>t.id!==task.id));}
+  return <><section className="task-manager"><div className="page-hero compact"><span>TASKS</span><h1>{editing?"Edit task":"Add a task"}</h1></div><form className="task-form" onSubmit={save}><input placeholder="Task title" value={title} onChange={e=>setTitle(e.target.value)} required/><input type="date" value={date} onChange={e=>setDate(e.target.value)} required/><input type="time" value={time} onChange={e=>setTime(e.target.value)}/><input placeholder="Notes (optional)" value={notes} onChange={e=>setNotes(e.target.value)}/><button className="primary-button" disabled={saving}>{saving?"Saving...":editing?"Save Changes":"Add Task"}</button>{editing&&<button type="button" className="secondary-button" onClick={reset}>Cancel</button>}</form></section><section className="task-manager-list"><div className="panel-title"><span>ALL TASKS</span><strong>{tasks.length}</strong></div>{tasks.length===0?<div className="soft-empty">No tasks yet.</div>:tasks.map(task=><div className={`task-manager-row ${task.status==="completed"?"completed":""}`} key={task.id}><button className="task-check-button" onClick={()=>toggle(task)}>{task.status==="completed"?"✓":""}</button><div><strong>{task.title}</strong><small>{formatDateOnly(task.task_date)}{task.task_time?` • ${formatTime(task.task_time)}`:""}{task.notes?` • ${task.notes}`:""}</small></div><button onClick={()=>{setEditing(task.id);setTitle(task.title);setDate(task.task_date);setTime(formatTime(task.task_time));setNotes(task.notes||"");}}>Edit</button><button className="danger-text" onClick={()=>remove(task)}>Delete</button></div>)}</section></>;
 }
 
 function TodayPage({ today, schedule, loading, userId }) {
@@ -438,7 +479,9 @@ function TodayPage({ today, schedule, loading, userId }) {
   const [updatingId, setUpdatingId] = useState(null);
   const [now, setNow] = useState(Date.now());
   const [holiday, setHoliday] = useState(null);
+  const [exam, setExam] = useState(null);
   const [holidayLoading, setHolidayLoading] = useState(true);
+  const [examLoading, setExamLoading] = useState(true);
   const [topicModal, setTopicModal] = useState({ open: false, classItem: null, status: null, topic: "" });
 
   const todayDate = getTodayDate();
@@ -458,7 +501,9 @@ function TodayPage({ today, schedule, loading, userId }) {
       if (!userId) {
         setHistory([]);
         setHoliday(null);
+        setExam(null);
         setHolidayLoading(false);
+        setExamLoading(false);
         return;
       }
 
@@ -468,6 +513,15 @@ function TodayPage({ today, schedule, loading, userId }) {
         .eq("user_id", userId)
         .lte("start_date", todayDate)
         .gte("end_date", todayDate)
+        .maybeSingle();
+
+      const { data: examData, error: examError } = await supabase
+        .from("exams")
+        .select("*")
+        .eq("user_id", userId)
+        .eq("exam_date", todayDate)
+        .order("exam_time", { ascending: true })
+        .limit(1)
         .maybeSingle();
 
       // If today is a holiday, make sure only TODAY's holiday classes are recorded.
@@ -485,11 +539,14 @@ function TodayPage({ today, schedule, loading, userId }) {
 
       if (historyError) console.error("History load error:", historyError);
       if (holidayError) console.error("Holiday load error:", holidayError);
+      if (examError) console.error("Exam load error:", examError);
 
       if (mounted) {
         setHistory(historyData || []);
         setHoliday(holidayData || null);
+        setExam(examData || null);
         setHolidayLoading(false);
+        setExamLoading(false);
       }
     }
 
@@ -528,7 +585,7 @@ function TodayPage({ today, schedule, loading, userId }) {
   }
 
   async function saveStatus(classItem, newStatus, topic = "") {
-    if (holiday) return;
+    if (holiday || exam) return;
     const existingRecord = getRecord(classItem);
     if (existingRecord && !canModify(existingRecord)) return;
 
@@ -584,7 +641,7 @@ function TodayPage({ today, schedule, loading, userId }) {
   }
 
   function updateStatus(classItem, newStatus) {
-    if (holiday) return;
+    if (holiday || exam) return;
     const existingRecord = getRecord(classItem);
     if (existingRecord && !canModify(existingRecord)) return;
 
@@ -604,10 +661,6 @@ function TodayPage({ today, schedule, loading, userId }) {
   async function confirmTopic() {
     const { classItem, status, topic } = topicModal;
     if (!classItem) return;
-    if (!topic.trim()) {
-      alert("Please enter the topic taught in this class.");
-      return;
-    }
     setTopicModal({ open: false, classItem: null, status: null, topic: "" });
     await saveStatus(classItem, status, topic);
   }
@@ -630,20 +683,31 @@ function TodayPage({ today, schedule, loading, userId }) {
           </div>
         </div>
       )}
-      <section className={`welcome-card ${holiday ? "holiday-card" : ""}`}>
+      <section className={`welcome-card ${holiday ? "holiday-card" : exam ? "exam-card" : ""}`}>
         <div>
           <span className="today-badge">TODAY</span>
           <h2>{today}</h2>
           <div className="today-date-row">
             <p>{todayDate}</p>
             {holiday && <span className="today-holiday-pill">Holiday</span>}
+            {exam && <span className="today-exam-pill">Exam Day</span>}
           </div>
         </div>
         <div className="class-count">
-          <strong>{holiday ? 0 : classes.length}</strong>
-          <span>{holiday ? "Holiday" : "Classes"}</span>
+          <strong>{holiday || exam ? 0 : classes.length}</strong>
+          <span>{holiday ? "Holiday" : exam ? "Exam Day" : "Classes"}</span>
         </div>
       </section>
+
+      {exam && !holiday && (
+        <section className="exam-banner">
+          <div>
+            <strong>{exam.subject} — Exam</strong>
+            <p>{exam.exam_time ? `Exam time: ${formatTime(exam.exam_time)}` : "Exam scheduled today"}{exam.exam_type ? ` • ${exam.exam_type}` : ""}</p>
+          </div>
+          <span>EXAM DAY</span>
+        </section>
+      )}
 
       {holiday && (
         <section className="holiday-banner">
@@ -657,8 +721,8 @@ function TodayPage({ today, schedule, loading, userId }) {
 
       <section className="section">
         <div className="section-heading">
-          <h2>{holiday ? "Holiday" : "Today's Schedule"}</h2>
-          <span>{holiday ? holiday.holiday_name || "No class today" : `${classes.length} classes`}</span>
+          <h2>{holiday ? "Holiday" : exam ? "Exam Day" : "Today's Schedule"}</h2>
+          <span>{holiday ? holiday.holiday_name || "No class today" : exam ? "No classes today" : `${classes.length} classes`}</span>
         </div>
 
         {loading || holidayLoading ? (
@@ -667,6 +731,12 @@ function TodayPage({ today, schedule, loading, userId }) {
           <div className="empty-state holiday-empty-state">
             <h3>Today is a holiday</h3>
             <p>Your classes are saved in Holiday History and are not included in attendance or reminders.</p>
+          </div>
+        ) : exam ? (
+          <div className="empty-state exam-empty-state">
+            <h3>{exam.subject} exam today</h3>
+            <p>No regular classes are shown on an exam day. The exam is saved in your history.</p>
+            {exam.exam_time && <strong className="exam-time-large">{formatTime(exam.exam_time)}</strong>}
           </div>
         ) : classes.length === 0 ? (
           <div className="empty-state"><h3>No classes today</h3><p>There are no classes scheduled for today.</p></div>
@@ -686,10 +756,10 @@ function TodayPage({ today, schedule, loading, userId }) {
                     <div className="class-meta"><span>{formatRoom(item.room)}</span>{item.teacher && <span>{item.teacher}</span>}</div>
                   </div>
                   <div className="status-controls">
-                    <div className="status-main"><span className={`class-status ${getStatusClass(status)}`}>{status}</span>{lockText && <small className="status-lock-text">{lockText}</small>}</div>
+                    <div className="status-main"><span className={`class-status ${getStatusClass(status)}`}>{displayStatus(status)}</span>{lockText && <small className="status-lock-text">{lockText}</small>}</div>
                     <div className="status-buttons">
                       {STATUS_OPTIONS.map((option) => (
-                        <button key={option} className={`status-btn ${status === option ? "selected" : ""} ${!editable ? "locked" : ""}`} disabled={updatingId === item.id || !editable} onClick={() => updateStatus(item, option)}>{option}</button>
+                        <button key={option} className={`status-btn ${status === option ? "selected" : ""} ${!editable ? "locked" : ""}`} disabled={updatingId === item.id || !editable} onClick={() => updateStatus(item, option)}>{displayStatus(option)}</button>
                       ))}
                     </div>
                   </div>
@@ -750,6 +820,7 @@ function HistoryPage({ userId }) {
   const [selectedSubject, setSelectedSubject] = useState("");
   const [history, setHistory] = useState([]);
   const [holidayDates, setHolidayDates] = useState(new Set());
+  const [examDates, setExamDates] = useState(new Set());
   const [loading, setLoading] = useState(true);
   const [historyTab, setHistoryTab] = useState("classes");
 
@@ -758,6 +829,7 @@ function HistoryPage({ userId }) {
     if (!userId) {
       setHistory([]);
       setHolidayDates(new Set());
+      setExamDates(new Set());
       setLoading(false);
       return;
     }
@@ -781,20 +853,30 @@ function HistoryPage({ userId }) {
       .eq("user_id", userId)
       .lte("start_date", todayDate);
 
-    const [historyResult, holidayResult] = await Promise.all([historyQuery, holidayQuery]);
+    const examQuery = supabase
+      .from("exams")
+      .select("exam_date")
+      .eq("user_id", userId)
+      .lte("exam_date", todayDate);
+
+    // Load the original class history independently. Optional newer tables
+    // (holidays/exams) must never prevent legacy class history from loading.
+    const [historyResult, holidayResult, examResult] = await Promise.all([historyQuery, holidayQuery, examQuery]);
 
     if (historyResult.error) {
       console.error("History load error:", historyResult.error);
-      alert("Failed to load history.");
+      alert(`Failed to load class history: ${historyResult.error.message}`);
       setLoading(false);
       return;
     }
 
+    // If an optional table/migration is unavailable, keep the class history
+    // visible instead of returning an empty History page.
     if (holidayResult.error) {
-      console.error("Holiday date load error:", holidayResult.error);
-      alert(`Failed to load holiday dates: ${holidayResult.error.message}`);
-      setLoading(false);
-      return;
+      console.warn("Holiday filter unavailable; keeping class history visible:", holidayResult.error);
+    }
+    if (examResult.error) {
+      console.warn("Exam filter unavailable; keeping class history visible:", examResult.error);
     }
 
     const dates = new Set();
@@ -808,8 +890,10 @@ function HistoryPage({ userId }) {
       }
     });
 
+    const examDateSet = new Set((examResult.data || []).map((item) => item.exam_date));
     setHistory(historyResult.data || []);
     setHolidayDates(dates);
+    setExamDates(examDateSet);
     setLoading(false);
   }
 
@@ -822,7 +906,7 @@ function HistoryPage({ userId }) {
     loadHistory("", "");
   }
 
-  const visibleHistory = history.filter((item) => !holidayDates.has(item.class_date));
+  const visibleHistory = history.filter((item) => !holidayDates.has(item.class_date) && !examDates.has(item.class_date));
   const normalizedSubjectSearch = selectedSubject.trim().toLowerCase();
   const displayedHistory = normalizedSubjectSearch
     ? visibleHistory.filter((item) => (item.subject || "").toLowerCase().includes(normalizedSubjectSearch))
@@ -865,10 +949,32 @@ function HistoryPage({ userId }) {
         >
           Holiday History
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={historyTab === "exams"}
+          className={`history-tab-button ${historyTab === "exams" ? "active" : ""}`}
+          onClick={() => setHistoryTab("exams")}
+        >
+          Exam History
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={historyTab === "tasks"}
+          className={`history-tab-button ${historyTab === "tasks" ? "active" : ""}`}
+          onClick={() => setHistoryTab("tasks")}
+        >
+          Task History
+        </button>
       </div>
 
       {historyTab === "holidays" ? (
         <HolidayHistoryPanel userId={userId} />
+      ) : historyTab === "exams" ? (
+        <ExamHistoryPanel userId={userId} />
+      ) : historyTab === "tasks" ? (
+        <TaskHistoryPanel userId={userId} />
       ) : (
         <>
       <section className="search-card">
@@ -920,9 +1026,9 @@ function HistoryPage({ userId }) {
                     </div>
                     <div className="subject-summary-grid">
                       <div><strong>{total}</strong><span>Total classes</span></div>
-                      <div><strong>{done}</strong><span>Done</span></div>
+                      <div><strong>{done}</strong><span>Attended</span></div>
                       <div><strong>{cancelled}</strong><span>Cancelled</span></div>
-                      <div><strong>{skip}</strong><span>Skip</span></div>
+                      <div><strong>{skip}</strong><span>Missed</span></div>
                       {upcoming > 0 && <div><strong>{upcoming}</strong><span>Upcoming</span></div>}
                     </div>
                   </>
@@ -954,7 +1060,7 @@ function HistoryPage({ userId }) {
                         </div>
                         {item.topic_taught && <div className="topic-history"><strong>Topic:</strong> {item.topic_taught}</div>}
                       </div>
-                      <span className={`class-status ${getStatusClass(item.status)}`}>{item.status}</span>
+                      <span className={`class-status ${getStatusClass(item.status)}`}>{displayStatus(item.status)}</span>
                     </div>
                   ))}
                 </div>
@@ -967,6 +1073,107 @@ function HistoryPage({ userId }) {
       )}
     </>
   );
+}
+
+function TaskHistoryPanel({ userId }) {
+  const [tasks,setTasks]=useState([]); const [loading,setLoading]=useState(true);
+  useEffect(()=>{let mounted=true;async function load(){if(!userId){setTasks([]);setLoading(false);return;}const {data,error}=await supabase.from("tasks").select("*").eq("user_id",userId).order("task_date",{ascending:false}).order("task_time",{ascending:true});if(error)console.error(error);if(mounted){setTasks(data||[]);setLoading(false);}}load();return()=>{mounted=false};},[userId]);
+  return <section className="history-panel-modern"><div className="history-section-title"><div><h2>Task History</h2><p>Tasks you planned and completed are kept here.</p></div><span>{tasks.length}</span></div>{loading?<div className="soft-empty">Loading tasks...</div>:tasks.length===0?<div className="soft-empty">No task records yet.</div>:<div className="task-history-list">{tasks.map(task=><div className="task-history-row" key={task.id}><span className={`task-history-status ${task.status}`}>{task.status==="completed"?"✓":"•"}</span><div><strong>{task.title}</strong><small>{formatDateOnly(task.task_date)}{task.task_time?` • ${formatTime(task.task_time)}`:""}</small></div><b>{task.status==="completed"?"Completed":"Pending"}</b></div>)}</div>}</section>;
+}
+
+function StudyPage({ userId }) {
+  const [exams, setExams] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [editingId, setEditingId] = useState(null);
+  const [subject, setSubject] = useState("");
+  const [examType, setExamType] = useState("");
+  const [examDate, setExamDate] = useState(getTodayDate());
+  const [examTime, setExamTime] = useState("");
+  const [notes, setNotes] = useState("");
+
+  async function loadExams() {
+    if (!userId) { setExams([]); setLoading(false); return; }
+    setLoading(true);
+    const { data, error } = await supabase.from("exams").select("*").eq("user_id", userId).order("exam_date", { ascending: true }).order("exam_time", { ascending: true });
+    if (error) { console.error(error); alert(`Failed to load exams: ${error.message}`); setExams([]); }
+    else setExams(data || []);
+    setLoading(false);
+  }
+
+  useEffect(() => { loadExams(); }, [userId]);
+
+  function resetForm() {
+    setEditingId(null); setSubject(""); setExamType(""); setExamDate(getTodayDate()); setExamTime(""); setNotes("");
+  }
+
+  function editExam(exam) {
+    setEditingId(exam.id); setSubject(exam.subject || ""); setExamType(exam.exam_type || ""); setExamDate(exam.exam_date); setExamTime(exam.exam_time ? formatTime(exam.exam_time) : ""); setNotes(exam.notes || "");
+    window.setTimeout(() => document.querySelector(".study-exam-form")?.scrollIntoView({ behavior: "smooth", block: "start" }), 0);
+  }
+
+  async function saveExam(e) {
+    e.preventDefault();
+    if (!subject.trim() || !examDate || !examTime) { alert("Please enter subject, exam date and exam time."); return; }
+    setSaving(true);
+    const payload = { user_id: userId, subject: subject.trim(), exam_type: examType.trim() || null, exam_date: examDate, exam_time: examTime, notes: notes.trim() || null };
+    const result = editingId
+      ? await supabase.from("exams").update(payload).eq("id", editingId).eq("user_id", userId).select().single()
+      : await supabase.from("exams").insert([payload]).select().single();
+    setSaving(false);
+    if (result.error) { alert(`Failed to save exam: ${result.error.message}`); return; }
+    setExams((current) => editingId ? current.map((item) => item.id === editingId ? result.data : item) : [...current, result.data].sort((a,b) => `${a.exam_date}${a.exam_time}`.localeCompare(`${b.exam_date}${b.exam_time}`)));
+    resetForm();
+  }
+
+  async function deleteExam(exam) {
+    if (!window.confirm(`Delete ${exam.subject} exam on ${formatDateOnly(exam.exam_date)}?`)) return;
+    const { error } = await supabase.from("exams").delete().eq("id", exam.id).eq("user_id", userId);
+    if (error) { alert(`Failed to delete exam: ${error.message}`); return; }
+    setExams((current) => current.filter((item) => item.id !== exam.id));
+  }
+
+  const todayDate = getTodayDate();
+  const upcoming = exams.filter((item) => item.exam_date >= todayDate);
+  const past = exams.filter((item) => item.exam_date < todayDate).reverse();
+
+  function ExamCard({ exam }) {
+    const isToday = exam.exam_date === todayDate;
+    const label = isToday ? "Today" : exam.exam_date > todayDate ? "Upcoming" : "Past";
+    return <div className={`study-exam-card ${isToday ? "today" : ""}`}>
+      <div className="study-exam-date"><strong>{parseDateOnly(exam.exam_date).toLocaleDateString("en-IN", { day: "2-digit", month: "short", timeZone: "UTC" })}</strong><span>{label}</span></div>
+      <div className="study-exam-info"><h3>{exam.subject}</h3><p>{exam.exam_type || "Exam"} • {formatTime(exam.exam_time)}</p>{exam.notes && <small>{exam.notes}</small>}</div>
+      <div className="study-exam-actions"><button type="button" onClick={() => editExam(exam)}>Edit</button><button type="button" className="danger" onClick={() => deleteExam(exam)}>Delete</button></div>
+    </div>;
+  }
+
+  return <>
+    <section className="study-hero"><div><span>STUDY CENTER</span><h2>Stay ahead of your classes and exams.</h2><p>Add an exam anytime — before, during, or after it happens. Past, present and future dates are allowed.</p></div><div className="study-hero-stat"><strong>{upcoming.length}</strong><span>Upcoming exams</span></div></section>
+    <div className="study-module-grid"><div className="study-module active"><strong>Subjects</strong><span>Coming next</span></div><div className="study-module active"><strong>Assignments</strong><span>Coming next</span></div><div className="study-module selected"><strong>Exam Dates</strong><span>Active</span></div><div className="study-module active"><strong>Study Sessions</strong><span>Coming next</span></div><div className="study-module active"><strong>Progress</strong><span>Coming next</span></div></div>
+    <section className="study-exam-form"><div className="study-section-title"><div><span>EXAM DATES</span><h2>{editingId ? "Edit exam" : "Add an exam"}</h2></div>{editingId && <button type="button" className="secondary-button" onClick={resetForm}>Cancel</button>}</div>
+      <form onSubmit={saveExam} className="exam-form-grid"><input list="exam-subject-options" placeholder="Subject" value={subject} onChange={(e) => setSubject(e.target.value)} required /><datalist id="exam-subject-options">{SUBJECT_OPTIONS.map((item) => <option key={item} value={item} />)}</datalist><input placeholder="Exam type (optional)" value={examType} onChange={(e) => setExamType(e.target.value)} /><input type="date" value={examDate} onChange={(e) => setExamDate(e.target.value)} required /><input type="time" value={examTime} onChange={(e) => setExamTime(e.target.value)} required /><input className="exam-notes-input" placeholder="Notes (optional)" value={notes} onChange={(e) => setNotes(e.target.value)} /><button type="submit" className="primary-button" disabled={saving}>{saving ? "Saving..." : editingId ? "Save Changes" : "Add Exam"}</button></form>
+    </section>
+    <section className="study-exam-list"><div className="study-section-title"><div><span>UPCOMING</span><h2>Exam schedule</h2></div><span className="study-count">{exams.length}</span></div>{loading ? <div className="empty-state"><h3>Loading exams...</h3></div> : upcoming.length === 0 ? <div className="empty-state"><h3>No upcoming exams</h3><p>Add your next exam above.</p></div> : upcoming.map((exam) => <ExamCard key={exam.id} exam={exam} />)}</section>
+    {past.length > 0 && <section className="study-exam-list past-exams"><div className="study-section-title"><div><span>HISTORY</span><h2>Past exams</h2></div></div>{past.map((exam) => <ExamCard key={exam.id} exam={exam} />)}</section>}
+  </>;
+}
+
+function ExamHistoryPanel({ userId }) {
+  const [exams, setExams] = useState([]);
+  const [loading, setLoading] = useState(true);
+  useEffect(() => {
+    let mounted = true;
+    async function load() {
+      if (!userId) { setExams([]); setLoading(false); return; }
+      const todayDate = getTodayDate();
+      const { data, error } = await supabase.from("exams").select("*").eq("user_id", userId).lte("exam_date", todayDate).order("exam_date", { ascending: false }).order("exam_time", { ascending: true });
+      if (error) console.error("Exam history load error:", error);
+      if (mounted) { setExams(data || []); setLoading(false); }
+    }
+    load();
+    return () => { mounted = false; };
+  }, [userId]);
+  return <section className="holiday-list-card history-holiday-panel"><div className="history-section-title"><div><h2>Exam History</h2><p>Every exam you add is kept here with its date and time.</p></div><span>{exams.length}</span></div>{loading ? <div className="empty-state"><h3>Loading exams...</h3></div> : exams.length === 0 ? <div className="empty-state"><h3>No exam records</h3><p>Add an exam from Study.</p></div> : <div className="exam-history-list">{exams.map((exam) => <div className="exam-history-card" key={exam.id}><div className="exam-history-date"><strong>{formatDateOnly(exam.exam_date)}</strong><span>{formatTime(exam.exam_time)}</span></div><div><h3>{exam.subject}</h3><p>{exam.exam_type || "Exam"}</p>{exam.notes && <small>{exam.notes}</small>}</div></div>)}</div>}</section>;
 }
 
 function HolidayHistoryPanel({ userId }) {
@@ -989,7 +1196,7 @@ function HolidayHistoryPanel({ userId }) {
       .from("holidays")
       .select("*")
       .eq("user_id", userId)
-      .lte("start_date", todayDate)
+      .lt("end_date", todayDate)
       .order("start_date", { ascending: false });
 
     if (historyError) {
