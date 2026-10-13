@@ -2495,3 +2495,27 @@ body { background: var(--app-bg); color: var(--app-ink); }
 .photo-upload-actions{display:flex;align-items:center;gap:7px;flex-shrink:0}.hidden-file-input{display:none!important}
 .danger-outline-button{border:1px solid #edcfd8;background:#fff7f8;color:#b65e72;border-radius:12px;padding:10px 12px;font:inherit;font-size:11px;font-weight:800;cursor:pointer}
 @media(max-width:600px){.photo-upload-row{align-items:flex-start;flex-direction:column}.photo-upload-actions{width:100%}.photo-upload-actions button{flex:1}.avatar-camera-button{width:29px;height:29px}.profile-hero{padding-top:22px}}
+
+/* Minimal addition: class status actions on Home cards */
+.home-class-card { min-width: 0; align-items: flex-start; }
+.home-class-main { min-width: 0; flex: 1; }
+.home-status-label { display: inline-flex; margin-top: 8px; padding: 4px 8px; border-radius: 999px; background: #f5edf7; color: #9b62a8; font-size: 10px; font-weight: 800; }
+.home-status-label.done { background: #e5f8ef; color: #16845b; }
+.home-status-label.skip { background: #fff3df; color: #b76b12; }
+.home-status-label.cancelled { background: #ffebee; color: #c84d60; }
+.home-status-buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.home-status-btn { border: 1px solid #eadbe9; border-radius: 999px; background: #fff; color: #756879; padding: 7px 10px; font-size: 10px; font-weight: 800; line-height: 1.2; }
+.home-status-btn.done { border-color: #b9e9d3; color: #16845b; }
+.home-status-btn.skip { border-color: #f4d9a8; color: #a8650b; }
+.home-status-btn.cancelled { border-color: #f3c5ce; color: #bd4357; }
+.home-status-btn.selected.done { background: #16845b; color: #fff; }
+.home-status-btn.selected.skip { background: #b76b12; color: #fff; }
+.home-status-btn.selected.cancelled { background: #c84d60; color: #fff; }
+.home-status-btn:disabled { opacity: .48; cursor: not-allowed; }
+.home-topic-saved { display: block; margin-top: 8px; color: #8c658c; font-size: 10px; overflow-wrap: anywhere; }
+@media (max-width: 480px) {
+  .home-status-buttons { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .home-status-btn { padding: 8px 4px; font-size: 9px; white-space: normal; }
+  .home-class-card { gap: 6px; }
+  .home-class-card .today-live { display: none; }
+}

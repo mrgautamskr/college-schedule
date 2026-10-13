@@ -243,6 +243,10 @@ function HomePage({ userId, schedule, loading, onNavigate, userName, onEnableNot
   const [tasks, setTasks] = useState([]);
   const [selectedHoliday, setSelectedHoliday] = useState(null);
   const [selectedExam, setSelectedExam] = useState(null);
+  const [classHistory, setClassHistory] = useState([]);
+  const [statusUpdatingId, setStatusUpdatingId] = useState(null);
+  const [statusNow, setStatusNow] = useState(Date.now());
+  const [topicModal, setTopicModal] = useState({ open: false, classItem: null, status: null, topic: "" });
   const todayDate = getTodayDate();
   const selected = parseDateOnly(selectedDate);
   const selectedDay = selected.toLocaleDateString("en-US", { weekday: "long", timeZone: "UTC" });
@@ -281,6 +285,89 @@ function HomePage({ userId, schedule, loading, onNavigate, userName, onEnableNot
     loadDayType();
   }, [userId, selectedDate]);
 
+  useEffect(() => {
+    let mounted = true;
+    async function loadClassHistory() {
+      if (!userId) { setClassHistory([]); return; }
+      const { data, error } = await supabase.from("class_history").select("*").eq("user_id", userId).eq("class_date", selectedDate).order("start_time", { ascending: true });
+      if (error) { console.error("Class status history load error:", error); return; }
+      if (mounted) setClassHistory(data || []);
+    }
+    loadClassHistory();
+    return () => { mounted = false; };
+  }, [userId, selectedDate]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setStatusNow(Date.now()), 15000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  function getClassRecord(classItem) {
+    return classHistory.find((record) => record.schedule_id === classItem.id);
+  }
+
+  function canChangeClassStatus(record) {
+    if (!record) return selectedDate >= todayDate;
+    if (!record.status_set_at) return record.status === "Upcoming";
+    return statusNow < new Date(record.status_set_at).getTime() + 60 * 60 * 1000;
+  }
+
+  async function saveClassStatus(classItem, newStatus, topic = "") {
+    if (selectedHoliday || selectedExam || !userId) return;
+    const existingRecord = getClassRecord(classItem);
+    if (existingRecord && !canChangeClassStatus(existingRecord)) return;
+    setStatusUpdatingId(classItem.id);
+    const payload = {
+      user_id: userId,
+      schedule_id: classItem.id,
+      class_date: selectedDate,
+      day_of_week: classItem.day_of_week,
+      start_time: classItem.start_time,
+      end_time: classItem.end_time || null,
+      subject: classItem.subject,
+      class_type: classItem.class_type || null,
+      room: classItem.room || null,
+      teacher: classItem.teacher || null,
+      notes: classItem.notes || null,
+      topic_taught: newStatus === "Done" ? (topic.trim() || null) : (existingRecord?.topic_taught ?? null),
+      status: newStatus,
+      status_set_at: existingRecord?.status_set_at ?? null,
+    };
+    let result;
+    if (existingRecord) {
+      result = await supabase.from("class_history").update(payload).eq("id", existingRecord.id).eq("user_id", userId).select().single();
+    } else {
+      payload.status_set_at = new Date().toISOString();
+      result = await supabase.from("class_history").insert([payload]).select().single();
+    }
+    if (result.error) {
+      console.error("Class status save error:", result.error);
+      alert(result.error.message?.includes("STATUS_CHANGE_LOCKED") ? "This status is locked. The 1-hour change window has ended." : "Failed to save class status.");
+      setStatusUpdatingId(null);
+      return;
+    }
+    setClassHistory((current) => existingRecord ? current.map((record) => record.id === existingRecord.id ? result.data : record) : [...current, result.data]);
+    setStatusUpdatingId(null);
+  }
+
+  function chooseClassStatus(classItem, status) {
+    if (selectedHoliday || selectedExam) return;
+    const record = getClassRecord(classItem);
+    if (!canChangeClassStatus(record) || statusUpdatingId === classItem.id) return;
+    if (status === "Done") {
+      setTopicModal({ open: true, classItem, status, topic: record?.topic_taught || "" });
+    } else {
+      saveClassStatus(classItem, status);
+    }
+  }
+
+  async function confirmClassTopic() {
+    const { classItem, status, topic } = topicModal;
+    if (!classItem) return;
+    await saveClassStatus(classItem, status, topic);
+    setTopicModal({ open: false, classItem: null, status: null, topic: "" });
+  }
+
   const classes = selectedHoliday || selectedExam ? [] : schedule.filter((item) => item.day_of_week === selectedDay).sort((a,b) => a.start_time.localeCompare(b.start_time));
   const selectedIsToday = selectedDate === todayDate;
   const selectedIsPast = selectedDate < todayDate;
@@ -294,8 +381,13 @@ function HomePage({ userId, schedule, loading, onNavigate, userName, onEnableNot
 
     <section className="home-section">
       <div className="home-section-heading"><div><span>YOUR DAY</span><h2>{selectedIsToday ? "Today's Classes" : `${selectedDay}'s Classes`}</h2></div><span>{classes.length} classes</span></div>
-      {loading ? <div className="soft-empty">Loading classes...</div> : selectedHoliday ? <div className="special-day-card holiday-day"><strong>{selectedHoliday.holiday_name || "Holiday"}</strong><p>No regular classes on this holiday.</p></div> : selectedExam ? <div className="special-day-card exam-day"><strong>{selectedExam.subject} — Exam</strong><p>{formatDateOnly(selectedExam.exam_date)} • {formatTime(selectedExam.exam_time)}</p><small>No regular classes are shown on an exam day.</small></div> : classes.length===0 ? <div className="soft-empty">No classes scheduled for this day.</div> : <div className="timeline-list">{classes.map((item,index)=><div className="timeline-row" key={item.id}><div className="timeline-time"><strong>{formatTime(item.start_time)}</strong><span>{item.end_time ? formatTime(item.end_time) : ""}</span></div><div className={`timeline-dot dot-${index%4}`}></div><div className="home-class-card"><div><span className="class-type-pill">{item.class_type || "Class"}</span><h3>{item.subject}</h3><p>{formatRoom(item.room)}{item.teacher ? ` • ${item.teacher}` : ""}</p></div>{selectedIsToday && <span className="today-live">TODAY</span>}</div></div>)}</div>}
+      {loading ? <div className="soft-empty">Loading classes...</div> : selectedHoliday ? <div className="special-day-card holiday-day"><strong>{selectedHoliday.holiday_name || "Holiday"}</strong><p>No regular classes on this holiday.</p></div> : selectedExam ? <div className="special-day-card exam-day"><strong>{selectedExam.subject} — Exam</strong><p>{formatDateOnly(selectedExam.exam_date)} • {formatTime(selectedExam.exam_time)}</p><small>No regular classes are shown on an exam day.</small></div> : classes.length===0 ? <div className="soft-empty">No classes scheduled for this day.</div> : <div className="timeline-list">{classes.map((item,index)=>{
+        const record = getClassRecord(item);
+        const status = record?.status || "Upcoming";
+        const editable = canChangeClassStatus(record);
+        return <div className="timeline-row" key={item.id}><div className="timeline-time"><strong>{formatTime(item.start_time)}</strong><span>{item.end_time ? formatTime(item.end_time) : ""}</span></div><div className={`timeline-dot dot-${index%4}`}></div><div className="home-class-card"><div className="home-class-main"><span className="class-type-pill">{item.class_type || "Class"}</span><h3>{item.subject}</h3><p>{formatRoom(item.room)}{item.teacher ? ` • ${item.teacher}` : ""}</p><span className={`home-status-label ${getStatusClass(status)}`}>{displayStatus(status)}</span><div className="home-status-buttons">{[["Done","Attended"],["Skip","Missed"],["Cancelled","Cancelled"]].map(([value,label])=><button type="button" key={value} className={`home-status-btn ${getStatusClass(value)} ${status===value?"selected":""}`} disabled={!editable || statusUpdatingId===item.id || selectedDate>todayDate} onClick={()=>chooseClassStatus(item,value)}>{label}</button>)}</div>{record?.topic_taught && <small className="home-topic-saved">Topic: {record.topic_taught}</small>}</div>{selectedIsToday && <span className="today-live">TODAY</span>}</div></div>})}</div>}
     </section>
+    {topicModal.open && <div className="topic-modal-backdrop" onClick={()=>setTopicModal({open:false,classItem:null,status:null,topic:""})}><div className="topic-modal" onClick={(e)=>e.stopPropagation()}><div className="topic-modal-header"><div><span className="today-badge">CLASS COMPLETED</span><h2>What was taught today?</h2><p>{topicModal.classItem?.subject} • {formatTime(topicModal.classItem?.start_time || "")}</p></div><button type="button" className="topic-modal-close" onClick={()=>setTopicModal({open:false,classItem:null,status:null,topic:""})}>×</button></div><label className="topic-label">Topic taught (optional)</label><textarea className="topic-textarea" rows="4" placeholder="You can leave this empty" value={topicModal.topic} onChange={(e)=>setTopicModal((current)=>({...current,topic:e.target.value}))}/><div className="topic-modal-actions"><button type="button" className="secondary-button" onClick={()=>setTopicModal({open:false,classItem:null,status:null,topic:""})}>Cancel</button><button type="button" className="primary-button save-button" onClick={confirmClassTopic} disabled={statusUpdatingId===topicModal.classItem?.id}>Save Attended</button></div></div></div>}
 
     <section className="home-section task-section"><div className="home-section-heading"><div><span>YOUR PLANS</span><h2>{selectedIsToday ? "Today's Tasks" : "Tasks"}</h2></div><button type="button" onClick={()=>onNavigate("manage-tasks")}>+ Add</button></div>{tasks.length===0?<div className="soft-empty">No tasks for this date.</div>:<div className="home-task-list">{tasks.map(task=><div className={`home-task ${task.status === "completed" ? "completed" : ""}`} key={task.id}><span className="task-check">{task.status === "completed" ? "✓" : ""}</span><div><strong>{task.title}</strong><small>{task.task_time ? formatTime(task.task_time) : "Any time"}{task.notes ? ` • ${task.notes}` : ""}</small></div></div>)}</div>}</section>
 
