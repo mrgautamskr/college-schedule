@@ -22,4 +22,8 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+# Environment secrets
 .env
+
+# Local scratch archive (dead code kept for reference only)
+_backup/

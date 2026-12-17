@@ -1,27 +1,2 @@
-html,
-body,
-#root {
-  min-height: 100%;
-}
 
-body {
-  margin: 0;
-}
-
-.logout-button {
-  width: 100%;
-  margin-top: 10px;
-  padding: 9px 12px;
-  border: 1px solid #2b3447;
-  border-radius: 8px;
-  background: transparent;
-  color: #cbd2df;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.logout-button:hover {
-  background: #1b2434;
-  color: white;
-}
+@import "./styles/global.css";
