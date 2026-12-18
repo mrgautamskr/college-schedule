@@ -2253,6 +2253,80 @@ body {
   box-shadow: 0 6px 16px rgba(22, 163, 74, .22);
 }
 
+/* Attendance report — month / year picker */
+.month-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  margin: -6px 0 18px;
+  padding: 14px;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  box-shadow: 0 6px 22px rgba(31, 41, 55, .04);
+}
+.month-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+  flex: 1 1 320px;
+}
+.month-picker-button {
+  border: 1px solid #d1f3df;
+  background: #f7fdf9;
+  color: #5f6575;
+  border-radius: 9px;
+  min-height: 38px;
+  padding: 0 6px;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: background .2s ease, color .2s ease, border-color .2s ease;
+}
+.month-picker-button:hover {
+  background: #eefaf3;
+  border-color: #a8e6c6;
+}
+.month-picker-button.active {
+  background: linear-gradient(135deg, #16a34a, #ca8a04);
+  border-color: transparent;
+  color: #fff;
+  box-shadow: 0 6px 16px rgba(22, 163, 74, .22);
+}
+.month-picker-year {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 800;
+  color: #767d78;
+  text-transform: uppercase;
+  letter-spacing: .06em;
+}
+.month-picker-year select {
+  min-height: 38px;
+  padding: 0 10px;
+  border: 1px solid #d1f3df;
+  border-radius: 9px;
+  background: #fff;
+  color: #1f2937;
+  font-size: 14px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.month-picker-year select:focus {
+  outline: 2px solid #56d58b;
+  outline-offset: 1px;
+}
+
+@media (max-width: 640px) {
+  .month-picker { padding: 12px; gap: 12px; }
+  .month-picker-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); flex-basis: 100%; }
+  .month-picker-year { width: 100%; justify-content: space-between; }
+  .month-picker-year select { flex: 1; }
+}
+
 /* Study */
 .study-hero {
   position: relative;

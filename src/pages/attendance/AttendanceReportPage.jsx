@@ -9,20 +9,44 @@ import {
   getTodayDate,
 } from "../../utils/dateHelpers";
 
-const RANGES = [
-  [7, "7 days"],
-  [30, "30 days"],
-  [90, "90 days"],
-  [0, "All time"],
+const MONTH_NAMES = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+];
+
+const FILTERS = [
+  ["this", "This month"],
+  ["last", "Last month"],
+  ["pick", "Pick month"],
+  ["all", "All time"],
 ];
 
 const RECORD_LIMIT = 500;
+
+const pad2 = (n) => String(n).padStart(2, "0");
+
+/** First and last calendar day of a month, as YYYY-MM-DD strings. */
+function monthBounds(year, month) {
+  const days = new Date(year, month, 0).getDate();
+  return {
+    start: `${year}-${pad2(month)}-01`,
+    end: `${year}-${pad2(month)}-${pad2(days)}`,
+  };
+}
+
+/** Today's year/month in Asia/Kolkata (getTodayDate is already IST-based). */
+function todayParts() {
+  const today = getTodayDate();
+  return { year: Number(today.slice(0, 4)), month: Number(today.slice(5, 7)) };
+}
 
 export default function AttendanceReportPage({ userId }) {
   const [records, setRecords] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [range, setRange] = useState(30);
+  const [filter, setFilter] = useState("this");
+  const [pickYear, setPickYear] = useState(() => todayParts().year);
+  const [pickMonth, setPickMonth] = useState(() => todayParts().month);
 
   useEffect(() => {
     if (!userId) {
@@ -49,13 +73,50 @@ export default function AttendanceReportPage({ userId }) {
     return () => { active = false; };
   }, [userId]);
 
+  const period = useMemo(() => {
+    const { year, month } = todayParts();
+
+    if (filter === "this") {
+      return { ...monthBounds(year, month), label: `${MONTH_NAMES[month - 1]} ${year}` };
+    }
+
+    if (filter === "last") {
+      const y = month === 1 ? year - 1 : year;
+      const m = month === 1 ? 12 : month - 1;
+      return { ...monthBounds(y, m), label: `${MONTH_NAMES[m - 1]} ${y}` };
+    }
+
+    if (filter === "pick") {
+      return {
+        ...monthBounds(pickYear, pickMonth),
+        label: `${MONTH_NAMES[pickMonth - 1]} ${pickYear}`,
+      };
+    }
+
+    return { start: null, end: null, label: "All time" };
+  }, [filter, pickYear, pickMonth]);
+
+  const yearOptions = useMemo(() => {
+    const current = todayParts().year;
+    let min = current;
+    let max = current;
+    for (const record of records) {
+      const y = Number(String(record.class_date || "").slice(0, 4));
+      if (!y) continue;
+      if (y < min) min = y;
+      if (y > max) max = y;
+    }
+    const years = [];
+    for (let y = Math.max(max, pickYear); y >= min; y -= 1) years.push(y);
+    return years;
+  }, [records, pickYear]);
+
   const filtered = useMemo(() => {
-    if (!range) return records;
-    const cutoffDate = new Date(`${getTodayDate()}T00:00:00+05:30`);
-    cutoffDate.setDate(cutoffDate.getDate() - range);
-    const cutoff = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(cutoffDate);
-    return records.filter((record) => record.class_date >= cutoff);
-  }, [records, range]);
+    if (!period.start) return records;
+    return records.filter(
+      (record) => record.class_date >= period.start && record.class_date <= period.end,
+    );
+  }, [records, period]);
 
   const stats = useMemo(() => {
     const attended = filtered.filter((r) => r.status === "Done").length;
@@ -113,17 +174,47 @@ export default function AttendanceReportPage({ userId }) {
       {error && <div className="error-banner">{error}</div>}
 
       <div className="history-tab-switcher">
-        {RANGES.map(([days, label]) => (
+        {FILTERS.map(([key, label]) => (
           <button
-            key={days}
+            key={key}
             type="button"
-            className={`history-tab-button${range === days ? " active" : ""}`}
-            onClick={() => setRange(days)}
+            className={`history-tab-button${filter === key ? " active" : ""}`}
+            onClick={() => setFilter(key)}
           >
             {label}
           </button>
         ))}
       </div>
+
+      {filter === "pick" && (
+        <div className="month-picker" role="group" aria-label="Pick a month and year">
+          <div className="month-picker-grid">
+            {MONTH_NAMES.map((name, index) => (
+              <button
+                key={name}
+                type="button"
+                className={`month-picker-button${pickMonth === index + 1 ? " active" : ""}`}
+                onClick={() => setPickMonth(index + 1)}
+              >
+                {name.slice(0, 3)}
+              </button>
+            ))}
+          </div>
+          <label className="month-picker-year">
+            <span>Year</span>
+            <select
+              value={pickYear}
+              onChange={(event) => setPickYear(Number(event.target.value))}
+            >
+              {yearOptions.map((year) => (
+                <option key={year} value={year}>
+                  {year}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      )}
 
       {loading ? (
         <div className="soft-empty">Loading attendance report...</div>
@@ -137,7 +228,7 @@ export default function AttendanceReportPage({ userId }) {
             <div className="subject-summary-heading">
               <div>
                 <span>OVERALL</span>
-                <h2>{range ? `Last ${range} days` : "All time"}</h2>
+                <h2>{period.label}</h2>
               </div>
               <strong>{stats.total}</strong>
             </div>
